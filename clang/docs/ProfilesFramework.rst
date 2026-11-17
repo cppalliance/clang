@@ -1040,7 +1040,8 @@ reseated (``*p = 1; p = nullptr;`` keeps it, a ``*p++ = 0`` loop does not),
 and a coroutine is not judged.  A counted loop over a pointer parameter whose
 body begins by initializing its next element initializes the whole storage
 when the loop completes: ``for (int i = 0; i < n; ++i)`` (or ``i != n``,
-``i++``, ``i += 1``) whose first statement is
+``i++``, ``i += 1``, or an index declared ``int i = 0;`` right before
+``for (; i < n; ++i)``) whose first statement is
 ``std::construct_at(p + i, v)`` -- or a construction, placement ``new``, or
 ``[[must_init]]`` call at ``&p[i]`` or ``std::addressof(p[i])`` -- or a
 built-in store ``p[i] = v`` or ``*(p + i) = v`` of scalar type, and
@@ -1048,7 +1049,14 @@ built-in store ``p[i] = v`` or ``*(p + i) = v`` of scalar type, and
 is trusted, as the caller's storage extent cannot be known; a loop that skips
 elements (a stride of 2, a start of 1, ``<=``, a ``continue`` before the
 store), names the parameter again in its body, or follows a change to the
-parameter initializes nothing.  This is
+parameter initializes nothing.  The same index loop over any other
+``[[ref_to_uninit]]`` pointer -- a local variable, a parameter, or a pointer
+member of the current object, whose loop body is then that statement alone --
+initializes what the pointer refers to when the loop runs, as
+``std::uninitialized_fill_n(p, n, v)`` does, with its bound trusted the same
+way, also where the function changes the pointer before or after the loop:
+``*p`` then reads initialized, and a later ``std::construct_at(p, v)`` is
+rejected as a second construction.  This is
 the library annotation P4222R2 §4.4 requests, and
 Clang supplies it itself: a call to a ``std::construct_at`` whose first
 parameter is of pointer type is checked and credited as if that parameter

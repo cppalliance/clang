@@ -6515,7 +6515,10 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
 /// (extractStdInitEvents). A recognized counted loop
 /// (SemaProfiles::initializingCountedLoop) over a parameter the body must
 /// initialize credits that parameter's ParamReferent whole, as a call to a
-/// [[must_init]] parameter would (TrackedStorage::EntryTargets).
+/// [[must_init]] parameter would (TrackedStorage::EntryTargets); an index
+/// loop over any other marked pointer -- a variable, a parameter, or a pointer
+/// member of the current object -- credits what the pointer refers to there
+/// from its start on, as std::uninitialized_fill_n would.
 static void appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
                               const TrackedStorage &Storage,
                               EdgeEventMap &EdgeEvents,
@@ -6534,19 +6537,36 @@ static void appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
     if (const auto *For = dyn_cast<ForStmt>(Term)) {
       std::optional<SemaProfiles::LoopInitialization> LI =
           SemaProfiles::initializingCountedLoop(S.Context, For, D->getBody());
-      const auto *Target =
-          LI ? llvm::find_if(Storage.EntryTargets,
-                             [&](const TrackedStorage::EntryTarget &T) {
-                               return T.Param == LI->Param;
-                             })
-             : Storage.EntryTargets.end();
-      if (Target == Storage.EntryTargets.end())
+      if (!LI)
         continue;
-      DefAssignEvent Ev{DefAssignEventKind::Write, Target->Referent,
-                        For->getCond()};
+      const auto *Target = llvm::find_if(
+          Storage.EntryTargets, [&](const TrackedStorage::EntryTarget &T) {
+            return T.Param == LI->Pointer;
+          });
+      DefAssignEvent Ev{DefAssignEventKind::Write, 0, For->getCond()};
       if (LI->Constructs)
         Ev.Constructs = ConstructExtent::Start;
       Ev.Range = RangeCredit::Part;
+      if (Target != Storage.EntryTargets.end()) {
+        if (!LI->PointerUnmodified)
+          continue;
+        Ev.Idx = Target->Referent;
+        EdgeEvents[Edge].push_back(Ev);
+        continue;
+      }
+      // An index loop over any other marked pointer credits what the pointer
+      // refers to at the loop as std::uninitialized_fill_n(P, E, v) does.
+      std::optional<unsigned> Idx =
+          LI->Iterator ? std::nullopt
+                       : Storage.markedPointerObject(
+                             {LI->PointerValue->IgnoreImplicit(), {}});
+      if (!Idx ||
+          (Storage.Entities[*Idx].K != TrackedEntity::Kind::Pointee &&
+           Storage.Entities[*Idx].K != TrackedEntity::Kind::MemberPointee))
+        continue;
+      Ev.Idx = *Idx;
+      Ev.Designated = LI->PointerValue->getType()->getPointeeType();
+      Ev.Pos = EventPos::OpenEnded;
       EdgeEvents[Edge].push_back(Ev);
       continue;
     }

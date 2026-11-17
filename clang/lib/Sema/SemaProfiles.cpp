@@ -3411,7 +3411,10 @@ SemaProfiles::initializingRangeFor(const CXXForRangeStmt *S) {
         return RangeThis && isa<CXXThisExpr>(E);
       }))
     return std::nullopt;
-  return LoopInitialization{X, nullptr, *Constructs};
+  LoopInitialization LI;
+  LI.LoopVar = X;
+  LI.Constructs = *Constructs;
+  return LI;
 }
 
 /// True if \p S, but its subtree \p Except, holds no statement expression and
@@ -3454,6 +3457,29 @@ static bool enterableByJump(const Stmt *Body, bool InSwitch = false) {
   bool Switch = InSwitch || isa<SwitchStmt>(Body);
   return llvm::any_of(Body->children(), [&](const Stmt *Child) {
     return enterableByJump(Child, Switch);
+  });
+}
+
+/// True if, in the compound statement of \p Body that holds the loop \p S,
+/// the statement right before \p S declares \p Index alone, initialized to 0.
+static bool declaredZeroBefore(const ASTContext &Ctx, const Stmt *Body,
+                               const Stmt *S, const VarDecl *Index) {
+  if (!Body)
+    return false;
+  if (const auto *CS = dyn_cast<CompoundStmt>(Body))
+    for (auto It = CS->body_begin(), End = CS->body_end(); It != End; ++It)
+      if (*It == S) {
+        const auto *DS =
+            It == CS->body_begin() ? nullptr : dyn_cast<DeclStmt>(*(It - 1));
+        std::optional<llvm::APSInt> V =
+            DS && DS->isSingleDecl() && DS->getSingleDecl() == Index &&
+                    Index->getInit()
+                ? Index->getInit()->getIntegerConstantExpr(Ctx)
+                : std::nullopt;
+        return V && V->isZero();
+      }
+  return llvm::any_of(Body->children(), [&](const Stmt *Child) {
+    return declaredZeroBefore(Ctx, Child, S, Index);
   });
 }
 
@@ -3501,11 +3527,14 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
   if (Iterator) {
     if (Init && !isa<NullStmt>(Init))
       return std::nullopt;
-  } else if (const auto *DS = dyn_cast_or_null<DeclStmt>(Init)) {
+  } else if (!Init || isa<NullStmt>(Init)) {
+    if (!declaredZeroBefore(Ctx, FunctionBody, S, Index))
+      return std::nullopt;
+  } else if (const auto *DS = dyn_cast<DeclStmt>(Init)) {
     if (!DS->isSingleDecl() || DS->getSingleDecl() != Index ||
         !IsZero(Index->getInit()))
       return std::nullopt;
-  } else if (const auto *BO = dyn_cast_or_null<BinaryOperator>(Init);
+  } else if (const auto *BO = dyn_cast<BinaryOperator>(Init);
              !BO || BO->getOpcode() != BO_Assign ||
              VarOf(BO->getLHS()) != Index || !IsZero(BO->getRHS())) {
     return std::nullopt;
@@ -3521,37 +3550,56 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
     Bound = Cond->getLHS();
   if (!Bound || Bound->HasSideEffects(Ctx, /*IncludePossibleEffects=*/true))
     return std::nullopt;
-  // The pointer parameter an expression names.
-  auto PointerParam = [&](const Expr *E) -> const ParmVarDecl * {
-    const auto *P = dyn_cast_or_null<ParmVarDecl>(VarOf(E));
-    return P && P->getType()->isPointerType() ? P : nullptr;
+  // The pointer \p E names: a local variable or parameter, or a member of the
+  // current object named through this; for an iterator loop, its parameter.
+  auto PointerOf = [&](const Expr *E) -> const ValueDecl * {
+    E = E->IgnoreParenImpCasts();
+    const ValueDecl *V = nullptr;
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
+      if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+          VD && VD->hasLocalStorage())
+        V = VD;
+    } else if (const auto *ME = dyn_cast<MemberExpr>(E);
+               ME && isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts())) {
+      V = dyn_cast<FieldDecl>(ME->getMemberDecl());
+    }
+    if (Iterator && V != Param)
+      return nullptr;
+    return V && V->getType()->isPointerType() ? V : nullptr;
   };
-  // P + i or i + P (index), or P itself (iterator), as a pointer value.
-  auto ElementPointer = [&](const Expr *E) -> const ParmVarDecl * {
+  // The operand naming the pointer in P + i or i + P (index), or P itself
+  // (iterator), as a pointer value.
+  auto ElementPointer = [&](const Expr *E) -> const Expr * {
     E = E->IgnoreParenImpCasts();
     if (Iterator)
-      return PointerParam(E);
+      return PointerOf(E) ? E : nullptr;
     const auto *BO = dyn_cast<BinaryOperator>(E);
     if (!BO || BO->getOpcode() != BO_Add)
       return nullptr;
-    if (VarOf(BO->getRHS()) == Index)
-      return PointerParam(BO->getLHS());
-    return VarOf(BO->getLHS()) == Index ? PointerParam(BO->getRHS()) : nullptr;
+    const Expr *Ptr = VarOf(BO->getRHS()) == Index   ? BO->getLHS()
+                      : VarOf(BO->getLHS()) == Index ? BO->getRHS()
+                                                     : nullptr;
+    return Ptr && PointerOf(Ptr) ? Ptr : nullptr;
   };
-  // P[i] or *(P + i) (index), or *P (iterator), as a glvalue.
-  auto ElementGlvalue = [&](const Expr *E) -> const ParmVarDecl * {
+  // The same in P[i] or *(P + i) (index), or *P (iterator), as a glvalue.
+  auto ElementGlvalue = [&](const Expr *E) -> const Expr * {
     E = E->IgnoreParens();
     if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
-      return !Iterator && VarOf(ASE->getIdx()) == Index
-                 ? PointerParam(ASE->getBase())
+      return !Iterator && VarOf(ASE->getIdx()) == Index &&
+                     PointerOf(ASE->getBase())
+                 ? ASE->getBase()
                  : nullptr;
     const auto *UO = dyn_cast<UnaryOperator>(E);
     return UO && UO->getOpcode() == UO_Deref ? ElementPointer(UO->getSubExpr())
                                              : nullptr;
   };
-  const ParmVarDecl *P = nullptr;
-  // \p E, a DeclRefExpr naming P.
+  const ValueDecl *P = nullptr;
+  const Expr *PointerValue = nullptr;
+  // \p E, a DeclRefExpr naming P, or a member access naming it through this.
   auto NamesP = [&](const Expr *E) {
+    if (const auto *ME = dyn_cast<MemberExpr>(E))
+      return P && ME->getMemberDecl() == P &&
+             isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts());
     const auto *DRE = dyn_cast<DeclRefExpr>(E);
     return P && DRE && DRE->getDecl() == P;
   };
@@ -3559,16 +3607,17 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
   std::optional<bool> Constructs = elementInitialization(
       S0,
       [&](const Expr *E, bool AsPointerValue) {
-        const ParmVarDecl *Found = nullptr;
+        const Expr *Found = nullptr;
         if (!AsPointerValue)
           Found = ElementGlvalue(E);
         else if (const Expr *Op = addressOfOperand(E))
           Found = ElementGlvalue(Op);
         else
           Found = ElementPointer(E);
-        if (!Found || (Iterator && Found != Param))
+        if (!Found)
           return false;
-        P = Found;
+        P = PointerOf(Found);
+        PointerValue = Found;
         return true;
       },
       [&](const Expr *E) {
@@ -3585,14 +3634,18 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
   // The bound names neither the index nor P.
   if (holdsStmtExprOr(Bound, [&](const Expr *E) {
         const auto *DRE = dyn_cast<DeclRefExpr>(E);
-        return DRE && (DRE->getDecl() == Stepped || DRE->getDecl() == P);
+        return NamesP(E) || (DRE && DRE->getDecl() == Stepped);
       }))
     return std::nullopt;
-  // The body after its first statement names P nowhere.
-  if (const auto *CS = dyn_cast<CompoundStmt>(S->getBody()))
+  // The body after its first statement names P nowhere; a member's body is
+  // its first statement alone.
+  if (const auto *CS = dyn_cast<CompoundStmt>(S->getBody())) {
+    if (isa<FieldDecl>(P) && CS->size() != 1)
+      return std::nullopt;
     for (const Stmt *Rest : llvm::drop_begin(CS->body()))
       if (holdsStmtExprOr(Rest, NamesP))
         return std::nullopt;
+  }
   // The index bound to a reference to const, or passed to a construction of a
   // scalar element (std::construct_at's arguments initialize the element), is
   // read.
@@ -3634,11 +3687,20 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
   if (!loadsOnly(S->getBody(), Loaded, /*Except=*/nullptr, Read) ||
       enterableByJump(S->getBody()))
     return std::nullopt;
-  // The loop starts at the storage the caller passed.
+  LoopInitialization LI;
+  LI.Pointer = P;
+  LI.PointerValue = PointerValue;
+  LI.Iterator = Iterator;
+  LI.Constructs = *Constructs;
+  // A parameter the function modifies nowhere else holds the storage the
+  // caller passed; an iterator loop starts there.
   llvm::SmallPtrSet<const ValueDecl *, 1> Pointer{P};
-  if (!loadsOnly(FunctionBody, Pointer, Iterator ? Inc : nullptr))
+  LI.PointerUnmodified =
+      isa<ParmVarDecl>(P) &&
+      loadsOnly(FunctionBody, Pointer, Iterator ? Inc : nullptr);
+  if (Iterator && !LI.PointerUnmodified)
     return std::nullopt;
-  return LoopInitialization{nullptr, P, *Constructs};
+  return LI;
 }
 
 bool SemaProfiles::isMarkedRangeForElement(const VarDecl *V, const Expr *Init) {

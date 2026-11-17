@@ -1206,7 +1206,14 @@ variables and names the parameter only in that designation, in a function
 that modifies the parameter nowhere else) it is a whole credit of the
 parameter's ``ParamReferent``, the credit a ``[[must_init]]`` call gives
 the caller's storage; the parameter's own entity and the elements are
-untouched.
+untouched.  For an index loop over any other marked pointer -- a variable, a
+parameter, or a pointer member of the current object, whose loop body must be
+its first statement alone, as any call may change a member -- it is the
+credit ``std::uninitialized_fill_n(p, n, v)`` gives what the pointer refers
+to at the loop: a part range credit from its start (``EventPos::OpenEnded``),
+designated by the pointee type, and a construction when the first statement
+constructs.  The function may change the pointer outside the loop: the body
+only loads it, so it refers at the loop's exit to what it did at its start.
 
 The transfer function resolves every event and site leaf on a marked
 pointer's or reference's entity through ``Target`` before applying
@@ -2071,8 +2078,11 @@ Missed Diagnostics
   its bound as the extent of the caller's storage, which the callee cannot
   know: ``for (int i = 0; i < n; ++i) p[i] = 0;`` keeps the obligation for
   any ``n``, ``0`` included (a ``[[must_init]]`` call credits the caller's
-  whole referent the same way).  The credit also trusts that the body does
-  not reach the storage through an alias it does not name the parameter by.
+  whole referent the same way).  A loop over any other marked pointer trusts
+  its bound as ``std::uninitialized_fill_n(p, n, v)`` trusts its count: after
+  either, ``*p`` reads initialized for any ``n``, ``0`` included.  The credit
+  also trusts that the body does not reach the storage, or change the pointer,
+  through an alias it does not name the pointer by.
 - A recognized range-for's credit of its range trusts that the body reaches
   the range only through the loop variable: after
   ``for (int &x : a) { x = 0; std::destroy_at(&r); }``, with ``r`` a marked

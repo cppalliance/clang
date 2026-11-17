@@ -28,6 +28,10 @@
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/loops.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/loops.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/loops.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/loops.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
@@ -696,6 +700,163 @@ int ptr_to_owned_read() {
   std::uninitialized_fill(p, p + 4, 0);
   return p[2] + a[2]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
 }
+
+//--- loops.cpp
+// no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
+[[profiles::enforce(std::init)]];
+
+#include <memory>
+
+#ifdef LEADING_ERROR
+int leading_unrelated_error = undeclared_identifier;
+// expected-error@-1 {{use of undeclared identifier 'undeclared_identifier'}}
+// no-profiles-error@-2 {{use of undeclared identifier 'undeclared_identifier'}}
+#endif
+
+struct D {
+  int v;
+  ~D();
+};
+void sink(const int *);
+
+// R3:782: a counted construct loop through a marked local pointer initializes
+// its referent; a construction at its start then constructs element 0 again
+int marked_local_loop(int n) {
+  int *p [[ref_to_uninit]] = new int[8];
+  for (int i = 0; i < n; ++i)
+    std::construct_at(p + i, i);
+  int r = *p;
+  std::construct_at(p, 1); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  return r;
+}
+
+// R3:578: a counted store loop through a marked pointer parameter
+int marked_store_loop(int *p [[ref_to_uninit]], int n) {
+  for (int i = 0; i < n; ++i)
+    p[i] = i;
+  return *p;
+}
+
+// R3:782: a counted construct loop through a marked pointer parameter
+int fill_marked(int *p [[ref_to_uninit]], int n) {
+  for (int i = 0; i < n; ++i)
+    std::construct_at(p + i, i);
+  return *p;
+}
+
+// R3:578: the store and the construction may name the element as *(p + i)
+// and &p[i]
+int element_forms(int *p [[ref_to_uninit]], int *q [[ref_to_uninit]], int n) {
+  for (int i = 0; i != n; i++)
+    *(p + i) = i;
+  for (int i = 0; i < n; i += 1)
+    std::construct_at(&q[i], i);
+  return *p + *q;
+}
+
+// R3:782: an index declared 0 right before the loop
+template <class T> T my_fill_idx(T *p [[ref_to_uninit]], int n, const T &v) {
+  int i = 0;
+  for (; i < n; ++i)
+    std::construct_at(p + i, v);
+  return *p;
+}
+template D my_fill_idx(D *, int, const D &);
+
+// R3:782: a loop over a marked pointer member of the current object whose body
+// is its first statement alone
+struct Buf {
+  int *elem [[ref_to_uninit]];
+  int n;
+  Buf(int *p [[ref_to_uninit]], int k) : elem(p), n(k) {}
+  int fill_read() {
+    for (int i = 0; i < n; ++i)
+      std::construct_at(elem + i, i);
+    return *elem;
+  }
+  // R3:205: a member's loop body that does more is not recognized
+  int fill_more(int k) {
+    for (int i = 0; i < n; ++i) {
+      std::construct_at(this->elem + i, i);
+      sink(&k);
+    }
+    return *elem; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+  }
+};
+
+// R3:782: the credit is of what the pointer refers to at the loop
+int reseat_after(int *p [[ref_to_uninit]], int *q [[ref_to_uninit]], int n) {
+  for (int i = 0; i < n; ++i)
+    p[i] = i;
+  p = q;
+  return *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+int reseat_before(int *p [[ref_to_uninit]], int *q [[ref_to_uninit]], int n) {
+  p = q;
+  for (int i = 0; i < n; ++i)
+    p[i] = i;
+  return *q;
+}
+
+// R3:205: loops that skip elements are not recognized: a stride of 2, a start
+// of 1, <=, an index used before the loop, and a break
+int stride_two(int *p [[ref_to_uninit]], int n) {
+  for (int i = 0; i < n; i += 2)
+    p[i] = i;
+  return *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+int start_one(int *p [[ref_to_uninit]], int n) {
+  for (int i = 1; i < n; ++i)
+    p[i] = i;
+  return *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+int less_equal(int *p [[ref_to_uninit]], int n) {
+  for (int i = 0; i <= n; ++i)
+    p[i] = i;
+  return *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+int index_used_before(int *p [[ref_to_uninit]], int n) {
+  int i = 0;
+  sink(&i);
+  for (; i < n; ++i)
+    p[i] = i;
+  return *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+int break_out(int *p [[ref_to_uninit]], int n, bool c) {
+  for (int i = 0; i < n; ++i) {
+    p[i] = i;
+    if (c)
+      break;
+  }
+  return *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:782: a body naming the pointer after its first statement is not
+// recognized
+int names_pointer_again(int *p [[ref_to_uninit]], int n) {
+  for (int i = 0; i < n; ++i) {
+    p[i] = i;
+    (void)p;
+  }
+  return *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:205-213: a counted loop over an [[uninit]] array is not recognized
+int array_loop() {
+  int a [[uninit]] [4];
+  for (int i = 0; i < 4; ++i)
+    std::construct_at(&a[i], i);
+  return a[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:245: a loop of unknown bound through a marked pointer to an array leaves
+// the array uninitialized at its scope exit
+void through_ptr(int k) {
+  D buf [[uninit]] [4]; // expected-note {{'buf' is destroyed at the end of its scope}}
+  D *p [[ref_to_uninit]] = buf;
+  for (int i = 0; i < k; ++i)
+    std::construct_at(p + i, D{1});
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor}}
 
 //--- destroys.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}

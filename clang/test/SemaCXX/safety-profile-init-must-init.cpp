@@ -646,13 +646,15 @@ void jump_into_body(int *p [[must_init]], int *e, bool c) { // expected-note {{d
   }
 } // expected-error {{storage referred to by parameter 'p' is not initialized on every path that returns under profile 'std::init'}}
 
-// Only a parameter the body must initialize is credited: a loop over a plain
-// marked parameter or an [[uninit]] array is judged as before
+// A loop over a plain marked parameter initializes what it refers to, as
+// std::uninitialized_fill_n does
 void plain_marked(int *q [[ref_to_uninit]], int n) {
   for (int i = 0; i < n; ++i)
     q[i] = 0;
-  use(*q); // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
+  use(*q);
 }
+
+// A loop over an [[uninit]] array is not recognized
 void array_loop() {
   int a [[uninit]] [16];
   for (int i = 0; i < 16; ++i)
