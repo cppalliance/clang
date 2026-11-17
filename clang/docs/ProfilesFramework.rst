@@ -990,7 +990,8 @@ and uninitialized slots, so a marked binding of it that does not construct it
 is accepted (``int *q [[ref_to_uninit]] = p;``), while a construction there
 is still rejected.  Constructions of elements past the first are not judged
 against each other, a destroy of the element at index 0 ends the object a
-construction began there, an element destroyed at a constant index may be
+construction began there, an element destroyed at a constant index or by a
+range destroy of constant bounds (``std::destroy(a + 1, a + 4)``) may be
 constructed there again, and a binding through an iterator or a handle's
 member call (``*it``, a range-for's element, ``s.data()``) or an offset
 handle are judged by the state on every path alone.  A marked reference loop

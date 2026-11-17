@@ -703,6 +703,7 @@ int ptr_to_owned_read() {
 
 #include <array>
 #include <memory>
+#include <span>
 
 #ifdef LEADING_ERROR
 int leading_unrelated_error = undeclared_identifier;
@@ -752,6 +753,45 @@ void class_elems() {
   std::construct_at(a.data() + 1, D{2});
   std::destroy_at(a.data() + 1);
   std::construct_at(a.data() + 1, D{3});
+}
+
+// R3:572: the elements a range destroy of constant bounds ends are
+// constructed again
+void offset_range_destroy_reconstruct() {
+  D a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 4, D{1});
+  std::destroy(a + 1, a + 4);
+  std::construct_at(&a[3], D{2});
+  std::construct_at(&a[1], D{2});
+  std::construct_at(&a[2], D{2});
+}
+
+// R3:572: a counted destroy ends the elements it counts; the element past
+// them still holds its object
+void counted_destroy_reconstruct() {
+  D a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 4, D{1});
+  std::destroy_n(a + 1, 2);
+  std::construct_at(&a[2], D{2});
+  std::construct_at(&a[3], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:572: a destroy of a count the analysis does not see may leave an
+// element alive
+void open_destroy_reconstruct(int n) {
+  D a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 4, D{1});
+  std::destroy_n(a + 1, n);
+  std::construct_at(&a[2], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:608: an element of a marked span destroyed through data() leaves the
+// span initialized but for that element: a read at a variable index may
+// read it
+int span_data_destroy_read(std::span<D> s [[ref_to_uninit]], int i) {
+  std::ranges::uninitialized_fill(s, D{1});
+  std::destroy_at(s.data() + 1);
+  return s[0].v + s[i].v; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
 }
 
 // R3:591: a construction at a variable index may have constructed the

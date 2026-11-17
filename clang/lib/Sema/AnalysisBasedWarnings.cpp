@@ -4735,7 +4735,9 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
             St.update(*R, 0, FlowState::Constructed | FlowState::WholeRange);
       // The elements a leaf names end as the storage a whole destroy ends; a
       // member of one ends that element's initialization; through an offset
-      // handle, or at a variable index, any element may have ended.
+      // handle, or at a variable index, any element may have ended. Elements
+      // ended at a known position leave the range no longer initialized
+      // whole (RangeBreak).
       for (const ElementPosition &P : Site.ElementAffected) {
         std::optional<unsigned> R = referent(P.Entity, St, Storage);
         if (!R)
@@ -4752,6 +4754,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
           });
           continue;
         }
+        St.update(*R, 0, FlowState::WholeRange);
         if (!P.Exact) {
           Set = FlowState::MayUnassigned;
           Clear = FlowState::Must;
@@ -4760,7 +4763,8 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         } else {
           Clear |= FlowState::May | FlowState::Esc | ConstructBits;
         }
-        ForEachElement(*R, P.Lo, P.Hi,
+        ForEachElement(*R, P.Lo,
+                       P.Pos == EventPos::ToEnd ? UINT64_MAX : uint64_t(P.Hi),
                        [&](unsigned I) { St.update(I, Set, Clear); });
       }
       for (const auto &[A, K] : Site.SubAffected) {
@@ -6240,11 +6244,14 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
   using ArgLeaf = ArgumentEffects::ArgLeaf;
   // The argument \p Arg, bound as \p T (to a [[ref_to_uninit]] parameter
   // when \p Marked), destroyed by \p Destroyer -- the one object it names
-  // with \p OneObject, a range from it otherwise: one destroy site.
+  // with \p OneObject, a range from it otherwise, the elements \p Range of
+  // its storage when its bounds are known (rangeElements): one destroy site.
   auto AppendDestroy = [&](const Expr *Arg, QualType T, bool Exempt,
                            SemaProfiles::InitDestroyer Destroyer,
                            bool OneObject, bool Marked = false,
-                           bool AsRange = false) {
+                           bool AsRange = false,
+                           std::optional<ElementPosition> Range =
+                               std::nullopt) {
     SmallVector<ArgLeaf, 2> Leaves;
     DestroySite Site;
     Site.Loc = Arg->IgnoreImplicit()->getExprLoc();
@@ -6262,12 +6269,16 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
     for (const ArgLeaf &L : Leaves) {
       if (L.Tracked)
         JudgedLeaves.insert(L.E);
-      // A range destroy may end every element from the first it names.
-      if (L.ElementAt && !OneObject && L.ElementAt->Pos == EventPos::Interval)
-        Site.ElementAffected.push_back(
-            {L.ElementAt->Entity, EventPos::OpenEnded, L.ElementAt->Lo});
-      else if (L.ElementAt)
-        Site.ElementAffected.push_back(*L.ElementAt);
+      // A range destroy ends the elements its bounds cover, and otherwise may
+      // end every element from the first it names.
+      if (std::optional<ElementPosition> At = L.ElementAt) {
+        if (!OneObject && Range && Range->Entity == At->Entity &&
+            (Range->Pos == EventPos::Interval || Range->Pos == EventPos::ToEnd))
+          At = Range;
+        else if (!OneObject && At->Pos == EventPos::Interval)
+          At = ElementPosition{At->Entity, EventPos::OpenEnded, At->Lo};
+        Site.ElementAffected.push_back(*At);
+      }
       // An element of what a pointer or handle refers to is not judged and
       // destroys no storage (SemaProfiles::designatesReferentElement), but a
       // marked handle's or reference's range is no longer whole.
@@ -6376,7 +6387,8 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
             /*OneObject=*/Roles.roleOf(P) ==
                     SemaProfiles::KnownParamRole::Destroy &&
                 !Roles.EndParam && !Roles.CountParam && !TakesRange(P),
-            Roles.isMarkedParam(P), TakesRange(P));
+            Roles.isMarkedParam(P), TakesRange(P),
+            rangeElements(Storage, CallLike, Roles, P, Arg));
       else if (Roles.releasesParam(P, /*TrustedOnly=*/true))
         Args.appendFor(Arg, PT, DefAssignEventKind::Kill, QualType(),
                        /*RawExempt=*/false, /*SkipUninitMembers=*/false,

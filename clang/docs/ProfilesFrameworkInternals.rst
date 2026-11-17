@@ -1655,9 +1655,12 @@ a constant index ends the elements it names, of a member of one that
 element's initialization, and at a variable index any element possibly
 (``DestroySite::ElementAffected``); a range destroy -- ``std::destroy``,
 ``std::destroy_n``, an array ``delete``, a ``[[now_uninit]]`` function --
-possibly every element from the first it names.  An event through a pointer
-reaches the elements of the storage it refers to there (``referent``): one
-that storage has no element for reaches the storage only.  A construction at
+ends the elements its bounds cover (``rangeElements``, below), and otherwise
+possibly every element from the first it names.  An element destroy at a
+known position also clears its storage's ``WholeRange``.  An event through a
+pointer reaches the elements of the storage it refers to there
+(``referent``): one that storage has no element for reaches the storage
+only.  A construction at
 a constant index adds an event that reaches the elements it names alone
 (``DefAssignEvent::ElementsOnly``) beside its storage's own.  A known row's
 range (``rangeElements``) reaches an *interval* of elements when its end,
@@ -2160,10 +2163,11 @@ Missed Diagnostics
   ``std::destroy(p + 1, p + n)``, a destroy through an offset iterator -- is
   not judged: an element never constructed, or destroyed twice, is destroyed
   without a diagnostic (P4222R2 §5.4's element form).  It destroys no
-  storage; it ends the element entities it names at a constant index (any at
-  a variable index, and every one from its first for a range destroy,
-  possibly) and a marked handle's or reference's whole range
-  (``RangeBreak``), so those elements are read by form again.
+  storage; it ends the element entities it names at a constant index or
+  covers with constant bounds (any at a variable index, and every one from
+  its first for a range destroy of other bounds, possibly) and the whole
+  range of what it refers to (``RangeBreak``), so those elements are read by
+  form again.
 - A placement ``new`` through a pointer of unknown provenance (``new (p) T``
   for an unmarked ``p``, ``new (&*it) T``, ``new (up.get()) T``), into raw
   storage that is not flow-tracked (``SemaProfiles::isRawStorageType``), or
