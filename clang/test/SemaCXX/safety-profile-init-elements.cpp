@@ -90,6 +90,7 @@ void uninitialized_fill(FwdIt first, FwdIt last, const T &x);
 template <class FwdIt, class Size, class T>
 FwdIt uninitialized_fill_n(FwdIt first, Size n, const T &x);
 template <class FwdIt> void destroy(FwdIt first, FwdIt last);
+template <class FwdIt, class Size> FwdIt destroy_n(FwdIt first, Size n);
 namespace ranges {
 struct __uninitialized_fill_fn {
   template <class I, class S, class T>
@@ -236,6 +237,15 @@ int k_ctor_member_read() {
   return a[1].v;
 }
 
+// R3:572: a range destroy from an element may end every element after it
+int range_destroy_read() {
+  D a [[uninit]] [4];
+  std::construct_at(&a[0], D{1});
+  std::construct_at(&a[3], D{1});
+  std::destroy(&a[1], &a[4]);
+  return a[0].v + a[3].v; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
 //--- members.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
 [[profiles::enforce(std::init)]];
@@ -365,6 +375,19 @@ int destroy_read(D *p [[ref_to_uninit]]) {
   std::construct_at(p + 1, D{1});
   std::destroy_at(p + 1);
   return p[1].v; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:572: a range destroy, by an end or a count, may end every element from
+// its first; a destroy of one element ends that element alone
+int range_destroy_read(D *p [[ref_to_uninit]], int n) {
+  std::construct_at(p + 3, D{1});
+  std::destroy_n(p + 1, n);
+  return p[3].v; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+int one_destroy_read(D *p [[ref_to_uninit]]) {
+  std::construct_at(p + 3, D{1});
+  std::destroy_at(p + 1);
+  return p[3].v;
 }
 
 // R3:572: a reseat to a fresh referent forgets the elements

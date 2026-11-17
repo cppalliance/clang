@@ -4639,9 +4639,11 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         uint16_t Set = FlowState::MayUnassigned | FlowState::MayDestroyed;
         uint16_t Clear = FlowState::Must | FlowState::EntryAsserted |
                          FlowState::MembersPending;
-        if (P.Pos == EventPos::Variable ||
-            St.has(P.Entity, FlowState::Offset)) {
-          ForEachElement(*R, 0, UINT64_MAX, [&](unsigned I) {
+        bool Offset = St.has(P.Entity, FlowState::Offset);
+        if (P.Pos == EventPos::Variable || P.Pos == EventPos::OpenEnded ||
+            Offset) {
+          uint64_t Lo = P.Pos == EventPos::OpenEnded && !Offset ? P.Lo : 0;
+          ForEachElement(*R, Lo, UINT64_MAX, [&](unsigned I) {
             St.update(I, Set | FlowState::May, Clear);
           });
           continue;
@@ -5857,10 +5859,12 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
   ArgumentEffects Args(S, D, Storage, CallLike, BlockEvents, UnresolvedLeaves);
   using ArgLeaf = ArgumentEffects::ArgLeaf;
   // The argument \p Arg, bound as \p T (to a [[ref_to_uninit]] parameter
-  // when \p Marked), destroyed by \p Destroyer: one destroy site.
+  // when \p Marked), destroyed by \p Destroyer -- the one object it names
+  // with \p OneObject, a range from it otherwise: one destroy site.
   auto AppendDestroy = [&](const Expr *Arg, QualType T, bool Exempt,
                            SemaProfiles::InitDestroyer Destroyer,
-                           bool Marked = false, bool AsRange = false) {
+                           bool OneObject, bool Marked = false,
+                           bool AsRange = false) {
     SmallVector<ArgLeaf, 2> Leaves;
     DestroySite Site;
     Site.Loc = Arg->IgnoreImplicit()->getExprLoc();
@@ -5878,7 +5882,11 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
     for (const ArgLeaf &L : Leaves) {
       if (L.Tracked)
         JudgedLeaves.insert(L.E);
-      if (L.ElementAt)
+      // A range destroy may end every element from the first it names.
+      if (L.ElementAt && !OneObject && L.ElementAt->Pos == EventPos::Interval)
+        Site.ElementAffected.push_back(
+            {L.ElementAt->Entity, EventPos::OpenEnded, L.ElementAt->Lo});
+      else if (L.ElementAt)
         Site.ElementAffected.push_back(*L.ElementAt);
       // An element of what a pointer or handle refers to is not judged and
       // destroys no storage (SemaProfiles::designatesReferentElement), but a
@@ -5965,10 +5973,12 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
       };
   if (DestroyedObject) {
     QualType OT = DestroyedObject->getType();
-    AppendDestroy(
-        DestroyedObject,
-        OT->isPointerType() ? OT : S.Context.getLValueReferenceType(OT),
-        /*Exempt=*/false, SemaProfiles::InitDestroyer::DestructorCall);
+    const auto *DE = dyn_cast<CXXDeleteExpr>(CallLike);
+    AppendDestroy(DestroyedObject,
+                  OT->isPointerType() ? OT
+                                      : S.Context.getLValueReferenceType(OT),
+                  /*Exempt=*/false, SemaProfiles::InitDestroyer::DestructorCall,
+                  /*OneObject=*/!DE || !DE->isArrayForm());
   }
   if (Roles.DestroysParams || Roles.KnownParam)
     ForEachParam([&](const ParmVarDecl *P, const Expr *Arg) {
@@ -5976,12 +5986,17 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
       if (!PT->isPointerType() && !PT->isReferenceType() &&
           !SemaProfiles::isHandleType(PT))
         return;
+      // A known row without an end or a count (std::destroy_at) destroys one
+      // object; a [[now_uninit]] function may destroy a range.
       if (Roles.destroysParam(P))
-        AppendDestroy(Arg, PT,
-                      Roles.InitializesRefToUninitParams ||
-                          Roles.isMarkedParam(P),
-                      SemaProfiles::InitDestroyer::Function,
-                      Roles.isMarkedParam(P), TakesRange(P));
+        AppendDestroy(
+            Arg, PT,
+            Roles.InitializesRefToUninitParams || Roles.isMarkedParam(P),
+            SemaProfiles::InitDestroyer::Function,
+            /*OneObject=*/Roles.roleOf(P) ==
+                    SemaProfiles::KnownParamRole::Destroy &&
+                !Roles.EndParam && !Roles.CountParam && !TakesRange(P),
+            Roles.isMarkedParam(P), TakesRange(P));
       else if (Roles.releasesParam(P, /*TrustedOnly=*/true))
         Args.appendFor(Arg, PT, DefAssignEventKind::Kill, QualType(),
                        /*RawExempt=*/false, /*SkipUninitMembers=*/false,
