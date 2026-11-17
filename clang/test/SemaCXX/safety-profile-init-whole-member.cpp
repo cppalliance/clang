@@ -353,13 +353,14 @@ struct ArrayDestroy {
   }
 };
 
-// Constructing one element initializes nothing
+// Constructing one element initializes that element alone
 struct ArrayElementConstruct {
   S arr [[uninit]] [2];
   int r;
   ArrayElementConstruct() : r(0) {
     std::construct_at(&arr[0], 1, 2);
-    r = arr[0].x; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
+    r = arr[0].x;
+    r = arr[1].x; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
   }
 };
 

@@ -1575,9 +1575,12 @@ judged against the referent but records nothing, so a second destroy or a
 read after it is missed), and ``s[i]``,
 ``front()``, ``back()``, an accessor with arguments, or a handle past its
 referent's start an element, which, as a marked pointer's element (P4222R2
-§5.4), is not tracked for a store, a credit, a marked binding, or a destroy.
+§5.4), is not tracked for a store, a credit, a marked binding, or a destroy,
+though a construction or destroy of one at a constant index reaches its
+element entity (below).
 A read or an unmarked binding of one (``FlowLeafUse::ElementRead``,
-``Resolution::Element``) is judged against the referent's ``WholeRange``
+``Resolution::Element``) is initialized where its element entity is, and
+otherwise judged against the referent's ``WholeRange``
 flag -- set by a credit that provably covers the whole range
 (``DefAssignEvent::WholeRange``: a range named directly
 (``namesRangeDirectly``, not a handle built over part of it) and passed as
@@ -1590,7 +1593,10 @@ element (``RangeBreak``) -- initialized with ``Must`` and it, while no
 referent's SubMembers), and by its form otherwise; an element of an array a
 marked reference refers to is read the same way.  A marked pointer's referent
 never takes the flag (``TrackedEntity::PointerReferent``): its extent is
-unknown (P4222R2 §4.7).
+unknown (P4222R2 §4.7), so a read or an unmarked binding of an element of it
+is tracked only at a constant index (``Resolution::PointerElement``; ``p[0]``
+is ``*p``) and initialized only where its element entity is, by its form
+otherwise.
 A handle's initializer, assignment, or ``reset`` with an argument reseats it
 to what its source's walk names (a tracked handle's referent, or storage a
 transfer leaf names whole); a ``reset()`` or an
@@ -1642,8 +1648,15 @@ a constant index ends the elements it names, of a member of one that
 element's initialization, and at a variable index any element possibly
 (``DestroySite::ElementAffected``).  An event through a pointer reaches the
 elements of the storage it refers to there (``referent``): one that storage
-has no element for reaches the storage only.  The remaining blind spots are
-listed in `Known Gaps (std::init)`_.
+has no element for reaches the storage only.  A construction at a constant
+index adds an event that reaches the elements it names alone
+(``DefAssignEvent::ElementsOnly``) beside its storage's own.  A read or an
+unmarked binding of elements at a constant index is initialized where each is
+initialized on every path and the storage has no pending member
+(``leafState``), and otherwise judged as without them: below an owned array
+by the storage, through a marked handle or reference by ``WholeRange``,
+through a marked pointer by its form.  The remaining blind spots are listed
+in `Known Gaps (std::init)`_.
 
 
 .. _profiles-init-known-gaps:
@@ -1783,16 +1796,25 @@ Deliberate Strictnesses
   (``std::fill(a, a + 2, 0)``): into a still-uninitialized ``[[uninit]]``
   array such a call is rejected like any unmarked binding
   (``std::uninitialized_fill`` and ``memset`` initialize).
-- A marked pointer's elements are judged by their form: ``p[i]`` is
-  rejected even after ``std::uninitialized_fill_n(p, n, v)``, as the
-  pointer's extent is unknown -- ``*p``, ``std::now_init(p)``, or an unmarked
-  copy of the pointer reads it.  An element through a marked handle
-  (``s[i]``, ``s.front()``) is read initialized only after a credit the
-  analysis proves covers the whole range: after a fill of a prefix
+- A marked pointer's elements at a variable index are judged by their form:
+  ``p[i]`` is rejected even after ``std::uninitialized_fill_n(p, n, v)``, as
+  the pointer's extent is unknown -- ``*p``, ``std::now_init(p)``, or an
+  unmarked copy of the pointer reads it; only an element constructed at a
+  constant index (``p[2]`` after ``std::construct_at(p + 2, v)``) reads
+  initialized.  An element through a marked handle (``s[i]``, ``s.front()``)
+  is read initialized only after a construction of it at a constant index or a
+  credit the analysis proves covers the whole range: after a fill of a prefix
   (``std::uninitialized_fill(s.begin(), s.begin() + 1, v)``), or of a count
   that is not ``s.size()``, a read of ``s[0]`` is rejected, and an element
   store or ``std::construct_at(&s[i])`` initializes nothing, so a fill of the
   whole range is the way to initialize it.
+- An element with no element entity is judged as the storage without
+  elements is: one past the caps (an array of more than 16 elements past the
+  16 smallest constant indices the body names, a body past 256 elements), and
+  one of storage a pointer refers to that the leaf's static resolution does
+  not name (``int *q [[ref_to_uninit]] = p;``, then
+  ``std::construct_at(q + 1, v)`` and a read of ``q[1]``, which reaches ``p``'s
+  referent).
 - A reference to a marked handle that a lambda or block reaches by capture
   (``const auto &r = s; [&] { return *r.data(); }``) is judged by its form
   there, as the marked handle: the referent's state is the enclosing
@@ -2101,11 +2123,11 @@ Missed Diagnostics
 - A destroy of an element of what a marked pointer or handle refers to --
   ``std::destroy_at(&p[i])``, ``std::destroy_at(p + i)``,
   ``std::destroy(p + 1, p + n)``, a destroy through an offset iterator -- is
-  not judged and destroys nothing tracked, as an element credit initializes
-  nothing: an element never constructed, or destroyed twice, is destroyed
-  without a diagnostic (P4222R2 §5.4's element form).  It only ends a marked
-  handle's or reference's whole range (``RangeBreak``), so its elements are
-  read by form again.
+  not judged: an element never constructed, or destroyed twice, is destroyed
+  without a diagnostic (P4222R2 §5.4's element form).  It destroys no
+  storage; it ends the element entities it names at a constant index (any at
+  a variable index possibly) and a marked handle's or reference's whole range
+  (``RangeBreak``), so those elements are read by form again.
 - A placement ``new`` through a pointer of unknown provenance (``new (p) T``
   for an unmarked ``p``, ``new (&*it) T``, ``new (up.get()) T``), into raw
   storage that is not flow-tracked (``SemaProfiles::isRawStorageType``), or

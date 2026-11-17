@@ -2055,15 +2055,13 @@ void test_subscript_store_no_credit(int *p [[ref_to_uninit]]) {
   (void)x;
 }
 
-// ...and element reads never see the pointee's state: `*p = 5;` must not
-// legalize p[1] (the pointee may be an array with only element 0 written).
-// The model is purely syntactic, so even p[0] -- the same storage as *p --
-// stays an error: only the whole-`*p` form is tracked.
+// A store through *p initializes p[0], the object *p names, and no other element
 void test_subscript_read_not_credited(int *p [[ref_to_uninit]], int i) {
   *p = 5;
   int x = p[i]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
-  int y = p[0]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
-  (void)x; (void)y;
+  int y = p[0];
+  int z = p[1]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
+  (void)x; (void)y; (void)z;
 }
 
 // Reseating the pointer -- plain assignment, compound arithmetic, or ++ --
@@ -3120,13 +3118,14 @@ void test_now_init_array_decay_reverse() {
   now_init_fill(arr);
   now_init_fill(arr); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
 }
-// An element credit may initialize the array but does not on every path, so an unmarked binding is accepted and an element read is not
+// An element credit initializes that element, so an unmarked binding of the array and a read of the element are accepted, and a read of another is not
 void test_now_init_array_element_no_credit() {
   [[uninit]] int arr[8];
   now_init_fill(&arr[0]);
   ni_sink(arr); // OK
-  int v = arr[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
-  (void)v;
+  int v = arr[0];
+  int w = arr[1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
+  (void)v; (void)w;
 }
 // A file-scope [[uninit]] array is not flow-tracked, so the call initializes nothing
 void test_now_init_array_static_no_credit() {

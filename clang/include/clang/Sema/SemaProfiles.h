@@ -598,7 +598,10 @@ public:
   /// subobjects, for a MarkedTarget too. For an ElementRead -- a read, or an
   /// unmarked binding or object argument, otherwise a Plain use -- an element
   /// of what a marked handle or reference refers to (\c s[i], \c s.front(),
-  /// \c r[i]) is tracked, judged against a credit of the whole range.
+  /// \c r[i]) is tracked, judged against a credit of the whole range, and an
+  /// element at a constant index (FlowLeafShape::ElementIndex) of what a
+  /// marked pointer or pointer member refers to (\c p[2], \c elem[1]), judged
+  /// by that element's own state.
   enum class FlowLeafUse {
     Plain,
     MarkedTarget,

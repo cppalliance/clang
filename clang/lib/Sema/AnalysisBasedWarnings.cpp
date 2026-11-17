@@ -2547,7 +2547,10 @@ struct TrackedStorage {
   /// and the glvalue resolved is what it points to
   /// (SemaProfiles::flowLeafShape). With \p Elements, an element of what a
   /// marked handle or reference refers to resolves to it
-  /// (Resolution::Element, SemaProfiles::FlowLeafUse::ElementRead).
+  /// (Resolution::Element, SemaProfiles::FlowLeafUse::ElementRead), and one of
+  /// what a marked pointer or pointer member refers to too
+  /// (Resolution::PointerElement). A leaf whose element steps apply directly
+  /// to the entity's storage carries their position (Resolution::ElementIndex).
   Resolution resolve(const SemaProfiles::ShapeLeaf &Leaf,
                      QualType Designated = QualType(), bool RawExempt = false,
                      bool Pointee = false, bool Elements = false) const;
@@ -2566,11 +2569,16 @@ struct TrackedStorage {
                              bool Elements = false) const;
 
   /// The element a binding or argument leaf names (resolveFlowLeaf with
-  /// Elements), the element pointer arithmetic points to included.
+  /// Elements), the element pointer arithmetic or an offsetting Derive call
+  /// (std::next) points to included.
   Resolution resolveElementLeaf(const SemaProfiles::ShapeLeaf &Leaf,
                                 bool AsPointerValue) const {
     const Expr *E = SemaProfiles::ignoreTransparentCasts(Leaf.E, Leaf.Arms);
-    if (AsPointerValue && SemaProfiles::pointerArithmeticBase(E))
+    bool Partial = false;
+    const auto *CE = dyn_cast<CallExpr>(E);
+    if (AsPointerValue &&
+        (SemaProfiles::pointerArithmeticBase(E) ||
+         (CE && SemaProfiles::derivedArgument(CE, Partial) && Partial)))
       return resolve({E, Leaf.Arms}, QualType(), /*RawExempt=*/false,
                      /*Pointee=*/true, /*Elements=*/true);
     return resolveFlowLeaf(Leaf, AsPointerValue, QualType(),
@@ -3462,6 +3470,9 @@ struct DefAssignEvent {
   /// Interval, ToEnd, or OpenEnded position.
   EventPos Pos = EventPos::Whole;
   uint32_t Lo = 0, Hi = 0;
+  /// Write: a construction of the elements at an Interval position, which
+  /// reaches them alone, not their storage.
+  bool ElementsOnly = false;
 };
 
 /// The form classification of a binding leaf: the parse-time recognizers'
@@ -3519,6 +3530,15 @@ struct BindingLeaf {
   /// referent is initialized whole (FlowState::WholeRange), and otherwise of
   /// its form's State.
   bool Element = false;
+  /// The leaf names an element of what Entity's marked pointer refers to
+  /// other than its start object (TrackedStorage::Resolution::PointerElement):
+  /// of its form's State unless its elements are initialized.
+  bool PointerElement = false;
+  /// A read's or unmarked binding's leaf naming elements at a constant index
+  /// (TrackedStorage::Resolution::ElementIndex): initialized where each of the
+  /// ElementSpan elements from ElementIndex is (leafState).
+  std::optional<uint32_t> ElementIndex;
+  uint32_t ElementSpan = 1;
 };
 
 /// A ref_to_uninit binding site derived from a CFG element: the construct's
@@ -4023,6 +4043,22 @@ static LeafState leafState(const BindingLeaf &L, const FlowState &St,
   if (!L.Entity)
     return L.State;
   std::optional<unsigned> R = referent(*L.Entity, St, Storage);
+  // Elements at a constant index are initialized where each is, and the
+  // storage has no pending member; otherwise the leaf is judged as without
+  // them, an element of a marked pointer's referent by its form.
+  if (L.ElementIndex && R && !St.has(*L.Entity, FlowState::Offset) &&
+      !St.has(*R, FlowState::MembersPending)) {
+    bool All = true;
+    for (uint32_t I = *L.ElementIndex, N = I + L.ElementSpan; I != N && All;
+         ++I) {
+      std::optional<unsigned> E = Storage.elementEntity(*R, I);
+      All = E && St.has(*E, FlowState::Must);
+    }
+    if (All)
+      return LeafState::Initialized;
+  }
+  if (L.PointerElement)
+    return L.State;
   // An element is initialized where its range is initialized whole, and
   // otherwise judged by its form.
   if (L.Element) {
@@ -4497,6 +4533,18 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         (*Offending)[Ev.Idx].push_back(Ev.E);
       break;
     case DefAssignEventKind::Write:
+      // A construction of elements reaches the referent's elements where
+      // they are of the designated element type.
+      if (Ev.ElementsOnly) {
+        if (std::optional<unsigned> R = referent(Ev.Idx, St, Storage);
+            R && (Ev.Designated.isNull() ||
+                  designationCovers(Storage.Ctx, Ev.Designated,
+                                    SemaProfiles::designationBaseElement(
+                                        Storage.Entities[*R].Type),
+                                    Ev.RawExempt)))
+          WriteElements(Ev, *R, /*May=*/false);
+        break;
+      }
       Construct(Ev);
       if (std::optional<unsigned> R = WriteTarget(Ev)) {
         WriteElements(Ev, *R, /*May=*/false);
@@ -5566,16 +5614,17 @@ bool ArgumentEffects::resolveArg(const Expr *Arg, QualType ParamTy,
     L.Element = SemaProfiles::designatesReferentElement(Leaf.E, AsPointerValue,
                                                         Leaf.Arms);
     L.ElementAt = elementPositionOf(L.R);
-    if (L.Element) {
+    if (L.Element)
       if (TrackedStorage::Resolution ER = Storage.resolveFlowLeaf(
               Leaf, AsPointerValue, QualType(), /*RawExempt=*/false,
               /*Elements=*/true);
           ER.Element)
         L.Container = ER.Entity;
-      if (!L.ElementAt)
-        L.ElementAt =
-            elementPositionOf(Storage.resolveElementLeaf(Leaf, AsPointerValue));
-    }
+    // An element of what a marked pointer, reference, or handle refers to
+    // resolves only as an element.
+    if (!L.ElementAt && (L.Element || !L.R.Entity))
+      L.ElementAt =
+          elementPositionOf(Storage.resolveElementLeaf(Leaf, AsPointerValue));
     if (L.Tracked && Use == SemaProfiles::FlowLeafUse::MarkedTarget &&
         !L.R.Entity)
       L.Part = Storage.objectPart(Leaf, AsPointerValue, OuterPath);
@@ -5720,6 +5769,21 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
     Events.push_back(Ev);
   };
   for (const ArgLeaf &L : Leaves) {
+    // A construction at a constant index constructs the elements it names;
+    // its storage takes the leaf's own event below.
+    if (Kind == DefAssignEventKind::Write && Constructs &&
+        Range == RangeCredit::None && L.ElementAt &&
+        L.ElementAt->Pos == EventPos::Interval && L.ElementAt->Exact) {
+      DefAssignEvent Ev{Kind, L.ElementAt->Entity, At};
+      Ev.Designated = Designated;
+      Ev.RawExempt = RawExempt;
+      Ev.Constructs = ConstructExtent::Start;
+      Ev.Pos = EventPos::Interval;
+      Ev.Lo = L.ElementAt->Lo;
+      Ev.Hi = L.ElementAt->Hi;
+      Ev.ElementsOnly = true;
+      Events.push_back(Ev);
+    }
     if (L.R.Entity && !L.R.Subobject)
       Push(*L.R.Entity);
     // A credit of part of the storage may have initialized it, so it is no
@@ -7173,7 +7237,12 @@ static void extractStdInitEvents(
           L.AtStart = R.AtStart;
           L.ViaHandle = R.ViaHandle;
           L.Element = R.Element;
-          if (L.Element)
+          L.PointerElement = R.PointerElement;
+          if (Use == SemaProfiles::FlowLeafUse::ElementRead) {
+            L.ElementIndex = R.ElementIndex;
+            L.ElementSpan = R.ElementSpan;
+          }
+          if (L.Element || L.PointerElement)
             L.State = Form();
           // A value copy through a pointer to data member reads what the
           // step may name.
@@ -7387,9 +7456,14 @@ static void extractStdInitEvents(
               TrackedStorage::Resolution R = Storage.resolveFlowLeaf(
                   Leaf, /*AsPointerValue=*/false, Designated,
                   /*RawExempt=*/false, /*Elements=*/!IsWrite);
-              if (R.Element) {
+              if (!IsWrite) {
+                L.ElementIndex = R.ElementIndex;
+                L.ElementSpan = R.ElementSpan;
+              }
+              if (R.Element || R.PointerElement) {
                 L.Entity = R.Entity;
-                L.Element = true;
+                L.Element = R.Element;
+                L.PointerElement = R.PointerElement;
                 L.State = formState(S.Profiles().classifyInitAccessLeaf(
                     Leaf, SemaProfiles::InitAccessKind::Read, D));
                 // Worded as the parse-time check words the form's verdict.
@@ -8808,11 +8882,12 @@ static void collectElementDesignations(Sema &S, const Decl *D,
       return std::nullopt;
     }
   };
-  // The constant indices named of each storage entity.
+  // The constant indices named of each storage entity; past the gate, of
+  // single elements alone (a row a subscript steps through names none).
   llvm::MapVector<unsigned, SmallVector<uint32_t, 4>> Named;
   auto Note = [&](const TrackedStorage::Resolution &R, bool Gate) {
     std::optional<ElementPosition> P = elementPositionOf(R);
-    if (!P || P->Pos != EventPos::Interval)
+    if (!P || P->Pos != EventPos::Interval || (!Gate && P->Hi - P->Lo != 1))
       return;
     std::optional<unsigned> Idx = StorageOf(P->Entity);
     if (!Idx)

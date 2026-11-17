@@ -5789,12 +5789,16 @@ bool SemaProfiles::isFlowTrackedLeaf(const ShapeLeaf &Leaf, bool AsPointerValue,
   std::optional<FlowLeafShape> Shape = flowLeafShape(E, Leaf.Arms, Pointee);
   if (!Shape)
     return false;
+  // An element at a constant index of what a marked pointer refers to, for
+  // an ElementRead: judged by the element's own state (P4222R2 §4.6).
+  bool ConstantElement = Use == FlowLeafUse::ElementRead &&
+                         Shape->ElementIndex && Shape->ElementFreePrefix == 0;
   if (Shape->IsThis) {
     const CXXMethodDecl *MD = enclosingInstanceMethod(CurContext);
     // *elem, elem->m: a marked pointer member's referent or a subobject of
-    // it; an element (elem[i]) is never tracked.
+    // it; an element (elem[1]) only at a constant index.
     if (!Shape->PointerMembers.empty())
-      return MD && !Shape->Subscript &&
+      return MD && (!Shape->Subscript || ConstantElement) &&
              findMarkedPointerMember(MD->getParent(), Shape->PointerMembers);
     if (Shape->Members.empty() && !Shape->Subscript) {
       if (MemberLifecycleUse() && InConstructor()) {
@@ -5845,10 +5849,11 @@ bool SemaProfiles::isFlowTrackedLeaf(const ShapeLeaf &Leaf, bool AsPointerValue,
     return (!Shape->Subscript || Elements) && isFlowTrackedHandleVar(V) &&
            NoteSubPath(handleValueType(V->getType()));
   // *p, p->m, (*p).m: a marked pointer's referent or a subobject of it; an
-  // element (p[i]) is never tracked (P4222R2 §5.4).
+  // element (p[2]) only at a constant index.
   if (Shape->ThroughPointer)
     return V->getType()->isPointerType() && V->hasAttr<RefToUninitAttr>() &&
-           !Shape->Subscript && NoteSubPath(V->getType()->getPointeeType());
+           (!Shape->Subscript || ConstantElement) &&
+           NoteSubPath(V->getType()->getPointeeType());
   // u, u.x, arr[i]: an [[uninit]] local as a whole or a subobject of it.
   if (V->hasAttr<UninitAttr>())
     return NoteSubPath(V->getType());

@@ -575,7 +575,9 @@ defaulted comparison, the source of ``memcpy`` or ``memmove``, an argument of
 construct -- reads every subobject) are rejected unless
 the storage is initialized on every path reaching the read (§1.3) -- by a
 whole-entity store, a ``[[must_init]]`` or ``[[now_init]]`` call, or
-``std::construct_at``; a path
+``std::construct_at``; an element at a constant index (``arr[1]``,
+``p[2]``, ``s[2]``) also by a construction of that element (§4.6), while one
+at a variable index (``arr[i]``) needs the storage initialized; a path
 past a mutable alias of the pointer, which leaves the referent's state
 unknown, does not count against the read (see
 `Binding Pointers and References`_):
@@ -596,8 +598,11 @@ unknown, does not count against the read (see
      int d = buf.n;  // OK
 
      [[uninit]] int arr[4];
-     int e = arr[0]; // error: array elements are not tracked; only a
-                     // whole-object initialization can give 'arr' a value
+     int e = arr[0]; // error: 'arr[0]' is not yet initialized
+     std::construct_at(&arr[1], 5);
+     int g = arr[1]; // OK: the element at a constant index is
+                     // initialized (§4.6)
+     int h = arr[b]; // error: a variable index may name another element
 
      return *p;      // error: read through [[ref_to_uninit]] (§4.6)
    }
@@ -930,7 +935,9 @@ default-initialization runs code (a constructor or a default member
 initializer), which constructed it.  A marked pointer or reference bound to
 it refers to no storage the analysis identifies.  Passing
 to a ``[[ref_to_uninit]]`` parameter is judged the same way and asserts
-nothing after the call.  Element
+nothing after the call.  A construction of an element at a constant index
+(``std::construct_at(&a[1], v)``, ``std::construct_at(p + 1, v)``)
+initializes that element alone (§4.6).  Element
 accesses (``p[i]``, ``a[0]``) are never initialized by an element store, and
 a store through a conditional target (``(c ? p : q) = e``) initializes
 neither arm for the purpose of a later marked binding.  A lambda's or
@@ -1017,7 +1024,7 @@ argument's storage exactly as the equivalent direct store would --
 to there, ``fill(&a.m)`` the member ``m`` of ``a``,
 and ``fill(arr)`` an ``[[uninit]]`` array whole, local or member (§6's
 ``uninitialized_fill`` shape; the element form ``fill(&arr[0])`` initializes
-nothing, §5.4) -- with the same reverse-direction consequence (after a
+that element, §4.6) -- with the same reverse-direction consequence (after a
 ``fill(&u)`` on some path, a second ``fill(&u)`` is rejected: ``u`` may
 already hold an object, which also catches double ``construct_at``).  The
 function's own body keeps the promise (rule ``must_init``, §6.2): the storage
@@ -1476,12 +1483,15 @@ fill of the handle itself (``std::ranges::uninitialized_fill(s, 0)``), from
 callee given the handle, or a range-for over it that initializes each element,
 but not through a handle built over part of the referent or a copy into it,
 which stops at its source's end -- on every path, with no element destroyed
-since, and is rejected otherwise, and a store to it initializes nothing.  An
-element of an array a marked reference refers to (``r[i]``) is read the same
-way, while ``p[i]`` through a marked pointer, whose extent is unknown, is
-rejected whatever the referent's state.  Incrementing or
-advancing an iterator keeps its referent but reaches part of it, as a prefix
-does, so a fill through either initializes the referent on no path; a reset
+since, or after a construction of it at a constant index (``s[2]`` after
+``std::construct_at(&s[2], v)``, §4.6), and is rejected otherwise, and a store
+to it initializes nothing.  An element of an array a marked reference refers
+to (``r[i]``) is read the same way, while an element through a marked
+pointer, whose extent is unknown, is read initialized only at a constant
+index after a construction of it (``p[2]``), ``p[0]`` being ``*p``.
+Incrementing or advancing an iterator keeps its referent but reaches part of
+it, as a prefix does, so a fill through either initializes the referent on no
+path; a reset
 or an assignment gives the handle a new referent, a move or ``release()``
 hands it over, and
 any other non-const member call -- but one returning a pointer or reference
