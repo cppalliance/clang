@@ -5779,9 +5779,8 @@ rangeElements(const TrackedStorage &Storage, const Expr *CallLike,
   return Counted(Last->Offset - First->Offset);
 }
 
-/// How the call-like \p CallLike of an element-assigning row
-/// (CalleeLifecycleRoles::WholeExtent) credits the range of constant bounds
-/// that begins at \p Arg, bound to its role parameter \p P (rangeElements).
+/// How an element-assigning row's call credits a range of constant bounds
+/// (elementsCredit).
 enum class ElementsCredit {
   /// Not by its bounds.
   None,
@@ -5791,6 +5790,9 @@ enum class ElementsCredit {
   /// Element entity.
   Elements
 };
+/// How the call-like \p CallLike of an element-assigning row
+/// (CalleeLifecycleRoles::WholeExtent) credits the range of constant bounds
+/// that begins at \p Arg, bound to its role parameter \p P (rangeElements).
 static ElementsCredit
 elementsCredit(const TrackedStorage &Storage, const Expr *CallLike,
                const SemaProfiles::CalleeLifecycleRoles &Roles,
