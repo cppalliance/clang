@@ -6617,10 +6617,14 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
 /// from its start on, as std::uninitialized_fill_n would. A credited index
 /// loop's first statement's designation of the element goes to
 /// \p LoopElements with the pointer's value, its binding judged once, as a
-/// construction from the pointer's start (extractStdInitEvents).
+/// construction from the pointer's start (extractStdInitEvents). An index
+/// loop whose first statement destroys the element destroys what the pointer
+/// refers to there, as std::destroy_n would: a site of \p DSites no rule
+/// judges.
 static void
 appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
                   const TrackedStorage &Storage, EdgeEventMap &EdgeEvents,
+                  SmallVectorImpl<DestroySite> &DSites,
                   llvm::SmallPtrSetImpl<const VarDecl *> &Credited,
                   llvm::SmallPtrSetImpl<const DeclRefExpr *> &Designations,
                   llvm::DenseMap<const Expr *, const Expr *> &LoopElements,
@@ -6640,6 +6644,24 @@ appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
           SemaProfiles::initializingCountedLoop(S.Context, For, D->getBody());
       if (!LI)
         continue;
+      // A destroy loop over a marked pointer destroys what the pointer
+      // refers to at the loop as std::destroy_n(P, E) does.
+      if (LI->Destroys) {
+        std::optional<unsigned> Idx = Storage.markedPointerObject(
+            {LI->PointerValue->IgnoreImplicit(), {}});
+        if (!Idx ||
+            (Storage.Entities[*Idx].K != TrackedEntity::Kind::Pointee &&
+             Storage.Entities[*Idx].K != TrackedEntity::Kind::MemberPointee))
+          continue;
+        DestroySite Site;
+        Site.Loc = For->getForLoc();
+        Site.Affected.push_back(*Idx);
+        DSites.push_back(std::move(Site));
+        EdgeEvents[Edge].push_back({DefAssignEventKind::Destroy, 0,
+                                    For->getCond(),
+                                    (unsigned)(DSites.size() - 1)});
+        continue;
+      }
       const auto *Target = llvm::find_if(
           Storage.EntryTargets, [&](const TrackedStorage::EntryTarget &T) {
             return T.Param == LI->Pointer;
@@ -7256,8 +7278,8 @@ static void extractStdInitEvents(
   llvm::SmallPtrSet<const VarDecl *, 4> Credited;
   llvm::SmallPtrSet<const DeclRefExpr *, 4> Designations;
   llvm::DenseMap<const Expr *, const Expr *> LoopElements;
-  appendLoopCredits(S, D, cfg, Storage, EdgeEvents, Credited, Designations,
-                    LoopElements, UnresolvedLeaves);
+  appendLoopCredits(S, D, cfg, Storage, EdgeEvents, DSites, Credited,
+                    Designations, LoopElements, UnresolvedLeaves);
 
   // Pass two: the events, in CFG element order.
   for (const CFGBlock *B : cfg) {

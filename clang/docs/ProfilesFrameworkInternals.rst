@@ -1224,6 +1224,10 @@ to at the loop: a part range credit from its start (``EventPos::OpenEnded``),
 designated by the pointee type, and a construction when the first statement
 constructs.  The function may change the pointer outside the loop: the body
 only loads it, so it refers at the loop's exit to what it did at its start.
+The same index loop whose first statement destroys the element
+(``std::destroy_at`` of it, or its destructor call) destroys what the pointer
+refers to at the loop, as ``std::destroy_n(p, n)`` would, through a
+``DestroySite`` that is not ``Judged``: the edge carries the transfer alone.
 
 The transfer function resolves every event and site leaf on a marked
 pointer's or reference's entity through ``Target`` before applying

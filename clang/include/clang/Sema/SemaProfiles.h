@@ -536,7 +536,8 @@ public:
   /// \c &P[i], \c P[i]), whether the loop steps P itself, and, for a parameter
   /// P, whether the function modifies P nowhere but in that step; and whether
   /// the loop body's first statement constructs the element rather than
-  /// assigning it or writing it in any state.
+  /// assigning it or writing it in any state, or, for a counted index loop,
+  /// destroys it.
   struct LoopInitialization {
     const VarDecl *LoopVar = nullptr;
     const DeclRefExpr *Designation = nullptr;
@@ -546,6 +547,7 @@ public:
     bool Iterator = false;
     bool PointerUnmodified = false;
     bool Constructs = false;
+    bool Destroys = false;
   };
   /// The range-for statement \p S as a loop initializing its range: a
   /// reference loop variable binding \c *__begin directly, to a non-const
@@ -568,13 +570,15 @@ public:
   /// by initializing \c P[i] -- a call or reserved placement new initializing
   /// the parameter receiving \c P + i, \c &P[i], or
   /// \c std::addressof(P[i]), or a built-in scalar store to \c P[i] or
-  /// \c *(P + i) -- or, for a parameter P, an iterator loop (no init,
-  /// \c P != E, \c ++P or \c P++) whose body begins by initializing \c *P
-  /// the same way. E names neither \c i nor P and has no side effects; the
-  /// body only loads \c i, P, and E's variables, names P only where its first
-  /// statement designates the element -- for a member P, it is that
-  /// statement alone --, and holds no statement expression and no label a
-  /// jump could enter it by. None otherwise.
+  /// \c *(P + i), or destroying it: std::destroy_at of \c P + i or
+  /// \c &P[i], or an explicit destructor call on \c P[i] -- or, for a
+  /// parameter P, an iterator loop (no init, \c P != E, \c ++P or \c P++)
+  /// whose body begins by initializing \c *P the same way. E names neither
+  /// \c i nor P and has no side effects; the body only loads \c i, P, and
+  /// E's variables, names P only where its first statement designates the
+  /// element -- for a member P, it is that statement alone --, and holds no
+  /// statement expression and no label a jump could enter it by. None
+  /// otherwise.
   static std::optional<LoopInitialization>
   initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
                           const Stmt *FunctionBody);

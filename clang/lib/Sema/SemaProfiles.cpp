@@ -3371,6 +3371,66 @@ static std::optional<bool> elementInitialization(
   return Constructs;
 }
 
+/// True if the statement \p S, a loop body's first, destroys the one object
+/// at the storage \p Designates accepts: an argument of a known row that
+/// destroys one object (std::destroy_at; no end and no count), as a pointer
+/// value, or the object of an explicit destructor or pseudo-destructor call,
+/// as a pointer value for an arrow call and a glvalue otherwise. \p Clean
+/// must accept every other operand.
+static bool elementDestruction(
+    const Stmt *S,
+    llvm::function_ref<bool(const Expr *, bool AsPointerValue)> Designates,
+    llvm::function_ref<bool(const Expr *)> Clean) {
+  const auto *CE = dyn_cast_or_null<CallExpr>(S);
+  if (!CE)
+    return false;
+  // The object an explicit destructor or pseudo-destructor call destroys.
+  const Expr *Object = nullptr;
+  bool Arrow = false;
+  if (const auto *PDE =
+          dyn_cast<CXXPseudoDestructorExpr>(CE->getCallee()->IgnoreParens())) {
+    Object = PDE->getBase();
+    Arrow = PDE->isArrow();
+  } else if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(CE);
+             MCE && isa_and_nonnull<CXXDestructorDecl>(MCE->getMethodDecl())) {
+    Object = MCE->getImplicitObjectArgument();
+    Arrow = Object && Object->getType()->isPointerType();
+  }
+  if (Object)
+    return CE->getNumArgs() == 0 &&
+           Designates(Object->IgnoreParenImpCasts(), Arrow);
+  const FunctionDecl *Callee = CE->getDirectCallee();
+  if (!Callee)
+    return false;
+  SemaProfiles::CalleeLifecycleRoles Roles =
+      SemaProfiles::getCalleeLifecycleRoles(Callee);
+  if (Roles.KnownRole != SemaProfiles::KnownParamRole::Destroy ||
+      !Roles.KnownParam || Roles.EndParam || Roles.CountParam ||
+      Roles.OpaqueParam)
+    return false;
+  unsigned Skip = 0;
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(Callee);
+      MD && isa<CXXOperatorCallExpr>(CE) &&
+      !MD->isExplicitObjectMemberFunction())
+    Skip = 1;
+  bool Destroys = false;
+  for (unsigned I = 0, N = CE->getNumArgs(); I != N; ++I) {
+    const Expr *Arg = CE->getArg(I);
+    const ParmVarDecl *P = I >= Skip && I - Skip < Callee->getNumParams()
+                               ? Callee->getParamDecl(I - Skip)
+                               : nullptr;
+    if (P && !Destroys && Roles.roleOf(P) == Roles.KnownRole &&
+        P->getType()->isPointerType() &&
+        Designates(Arg->IgnoreParenImpCasts(), /*AsPointerValue=*/true)) {
+      Destroys = true;
+      continue;
+    }
+    if (I >= Skip && !Clean(Arg))
+      return false;
+  }
+  return Destroys;
+}
+
 std::optional<SemaProfiles::LoopInitialization>
 SemaProfiles::initializingRangeFor(const CXXForRangeStmt *S) {
   const VarDecl *X = S->getLoopVariable();
@@ -3643,33 +3703,39 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
     return P && DRE && DRE->getDecl() == P;
   };
   const Stmt *S0 = firstLoopStatement(S->getBody());
-  std::optional<bool> Constructs = elementInitialization(
-      S0,
-      [&](const Expr *E, bool AsPointerValue) {
-        const Expr *Found = nullptr;
-        if (!AsPointerValue)
-          Found = ElementGlvalue(E);
-        else if (const Expr *Op = addressOfOperand(E))
-          Found = ElementGlvalue(Op);
-        else
-          Found = ElementPointer(E);
-        if (!Found)
-          return false;
-        P = PointerOf(Found);
-        PointerValue = Found;
-        Element = E;
-        return true;
-      },
-      [&](const Expr *E) {
-        return !holdsStmtExprOr(E, [](const Expr *) { return false; });
-      });
+  auto Designates = [&](const Expr *E, bool AsPointerValue) {
+    const Expr *Found = nullptr;
+    if (!AsPointerValue)
+      Found = ElementGlvalue(E);
+    else if (const Expr *Op = addressOfOperand(E))
+      Found = ElementGlvalue(Op);
+    else
+      Found = ElementPointer(E);
+    if (!Found)
+      return false;
+    P = PointerOf(Found);
+    PointerValue = Found;
+    Element = E;
+    return true;
+  };
+  auto Clean = [&](const Expr *E) {
+    return !holdsStmtExprOr(E, [](const Expr *) { return false; });
+  };
+  std::optional<bool> Constructs = elementInitialization(S0, Designates, Clean);
+  // An index loop's first statement may destroy the element instead.
+  bool Destroys = false;
+  if (!Constructs && !Iterator) {
+    P = nullptr;
+    PointerValue = Element = nullptr;
+    Destroys = elementDestruction(S0, Designates, Clean);
+  }
   // The first statement names P only in its designation of the element.
   unsigned Uses = 0;
   holdsStmtExprOr(S0, [&](const Expr *E) {
     Uses += NamesP(E);
     return false;
   });
-  if (!Constructs || !P || Uses != 1)
+  if ((!Constructs && !Destroys) || !P || Uses != 1)
     return std::nullopt;
   // The bound names neither the index nor P.
   if (holdsStmtExprOr(Bound, [&](const Expr *E) {
@@ -3732,7 +3798,8 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
   LI.PointerValue = PointerValue;
   LI.Element = Element;
   LI.Iterator = Iterator;
-  LI.Constructs = *Constructs;
+  LI.Constructs = Constructs.value_or(false);
+  LI.Destroys = Destroys;
   // A parameter the function modifies nowhere else holds the storage the
   // caller passed; an iterator loop starts there.
   llvm::SmallPtrSet<const ValueDecl *, 1> Pointer{P};

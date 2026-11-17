@@ -1080,7 +1080,12 @@ initializes what the pointer refers to when the loop runs, as
 ``std::uninitialized_fill_n(p, n, v)`` does, with its bound trusted the same
 way, also where the function changes the pointer before or after the loop:
 ``*p`` then reads initialized, and a later ``std::construct_at(p, v)`` is
-rejected as a second construction.  This is
+rejected as a second construction.  The same index loop whose statement
+destroys the element -- ``std::destroy_at(p + i)`` or ``&p[i]``, or the
+destructor call ``p[i].~T()`` -- destroys what the pointer refers to when the
+loop runs, as ``std::destroy_n(p, n)`` does: a fill may then construct it
+again, and a later ``std::destroy_at(p)`` is rejected as a second
+destruction.  This is
 the library annotation P4222R2 §4.4 requests, and
 Clang supplies it itself: a call to a ``std::construct_at`` whose first
 parameter is of pointer type is checked and credited as if that parameter

@@ -1221,6 +1221,63 @@ void through_ptr(int k) {
     std::construct_at(p + i, D{1});
 } // expected-error {{uninitialized storage is destroyed by its scope-exit destructor}}
 
+// R3:572: a counted destroy loop through a marked pointer parameter destroys
+// its referent, which a fill then constructs again
+void destroy_loop_refill_ptr(D *p [[ref_to_uninit]], int n) {
+  std::uninitialized_fill_n(p, n, D{1});
+  for (int i = 0; i < n; ++i)
+    std::destroy_at(p + i);
+  std::uninitialized_fill_n(p, n, D{2});
+}
+
+// R3:572: the element may be named as &p[i], and destroyed by its destructor
+void destroy_loop_forms(D *p [[ref_to_uninit]], D *q [[ref_to_uninit]],
+                        int n) {
+  std::uninitialized_fill_n(p, n, D{1});
+  std::uninitialized_fill_n(q, n, D{1});
+  for (int i = 0; i < n; ++i)
+    std::destroy_at(&p[i]);
+  for (int i = 0; i != n; i++)
+    q[i].~D();
+  std::uninitialized_fill_n(p, n, D{2});
+  std::uninitialized_fill_n(q, n, D{2});
+}
+
+// R3:572: what a destroy loop destroyed is not read
+int destroy_loop_read(D *p [[ref_to_uninit]], int n) {
+  std::uninitialized_fill_n(p, n, D{1});
+  for (int i = 0; i < n; ++i)
+    std::destroy_at(p + i);
+  return p->v; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:1094: a destroy loop over a marked pointer member, then a destroy of its
+// start, destroys element 0 twice
+struct Vec {
+  D *elem [[ref_to_uninit]];
+  int n;
+  void clear_then_start() {
+    for (int i = 0; i < n; ++i)
+      std::destroy_at(elem + i);
+    std::destroy_at(elem); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+  }
+  void clear_by_destructor_then_start() {
+    for (int i = 0; i < n; ++i)
+      (elem + i)->~D();
+    std::destroy_at(elem); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+  }
+};
+
+// R3:205-213: a counted destroy loop over an [[uninit]] array is not
+// recognized
+void array_destroy_loop() {
+  D a [[uninit]] [3];
+  std::uninitialized_fill(a, a + 3, D{1});
+  for (int i = 0; i < 3; ++i)
+    std::destroy_at(&a[i]);
+  std::uninitialized_fill(a, a + 3, D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
 //--- destroys.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
 [[profiles::enforce(std::init)]];
