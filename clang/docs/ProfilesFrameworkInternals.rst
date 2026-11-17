@@ -1732,8 +1732,24 @@ their ``Constructed`` alone (``judgeBindingSite``), so an element is
 constructed once whatever the storage's start holds.  Dense storage named
 whole is as initialized as its worst element, for a copy of the array and an
 unmarked binding of it -- but for an unmarked binding of storage itself
-initialized, which binds the object there.  The remaining blind spots are
-listed in `Known Gaps (std::init)`_.
+initialized, which binds the object there.  A construction or marked binding
+at a variable index (``BindingLeaf::VariableIndex``) is judged against the
+known positions only (P4222R2 §4.6's order: a variable index after a
+constant one): rejected where the storage or one of its elements has
+``Must`` or ``Constructed`` -- a credit or a construction at a known position
+may have reached the element it names -- unless a range credit initialized
+the storage in part (``RangePart``), whose uninitialized rest it may append
+to (P4222R2 §1.1, §4.4).  Another variable index is no known position: it
+sets no element's bits, and the storage only ``PartConstructed`` -- for an
+array, or through a marked handle or reference, whose whole referent a
+later construction names -- which the judgment does not read.  A recognized
+counted loop's first statement (``appendLoopCredits``' ``LoopElements``) is
+judged once, as a construction from its pointer's start: the body reaches
+the storage only there, so the state that statement sees is the one the loop
+enters with, and the loop constructs from the start -- judged per iteration
+at a variable index, it would pass as an append after a range credit
+(``RangePart``, a fill or an earlier such loop).  The remaining blind spots
+are listed in `Known Gaps (std::init)`_.
 
 
 .. _profiles-init-known-gaps:
@@ -2121,7 +2137,11 @@ Missed Diagnostics
   initialized (``FlowState::RangePart``) is accepted also where the credit
   covered all of it (``std::uninitialized_fill_n(p, n, v)`` with ``n`` the
   whole extent): the pointer's extent is unknown, so the binding may refer to
-  initialized memory only.
+  initialized memory only.  So is a construction or marked binding at a
+  variable index there, an append, also where it names an element the
+  credit or a construction at a constant index initialized
+  (``std::uninitialized_fill_n(p, 4, v)``, then
+  ``std::construct_at(p + i, v)`` with ``i`` below 4).
 - A recognized counted loop over a parameter the body must initialize trusts
   its bound as the extent of the caller's storage, which the callee cannot
   know: ``for (int i = 0; i < n; ++i) p[i] = 0;`` keeps the obligation for
@@ -2237,13 +2257,19 @@ Missed Diagnostics
 - A construction or marked binding of an element without an element entity
   -- past the element caps, or of storage the leaf's static resolution does
   not name -- is judged by its storage, so a second construction of such an
-  element past the first is not detected.  Nor is a construction at a
-  constant index after one at a variable index
-  (``std::construct_at(p + i, v)`` then ``std::construct_at(p + 2, v)``): the
-  one at a variable index constructs no element the analysis follows (the
-  order P4222R2 §4.6's example does not show).  It may have written any
-  element, so through a marker an unmarked binding of the whole referent
-  after it is not judged (``sink(p)``), as for an owned array.
+  element past the first is not detected.
+- Constructions at positions the analysis does not resolve are not judged
+  against each other, nor is a later known position against them -- the
+  orders P4222R2 §4.6's example does not show: two constructions at a
+  variable index, the same one included
+  (``std::construct_at(p + i, v)`` twice), a construction at a constant index
+  after one at a variable index (``std::construct_at(p + 2, v)`` after it),
+  and a marked pointer's start after one (``std::construct_at(p, v)`` after
+  it).  A construction at a variable index constructs no element the analysis
+  follows; through a marked pointer, whose referent's extent is unknown, it
+  sets no construction bit either.  It may have written any element, so
+  through a marker an unmarked binding of the whole referent after it is not
+  judged (``sink(p)``), as for an owned array.
 - A marked binding of storage a plain store initialized on some path only is
   accepted (``if (c) u = 1; int *p [[ref_to_uninit]] = &u;``): only
   constructions count against a marked binding on some path.

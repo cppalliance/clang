@@ -266,6 +266,20 @@ void k_ctor_twice() {
   std::construct_at(&a[1], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
+// R3:591: "double initialization? I1 could be == 2"; an unrecognized loop
+// after a construction at the start
+void k_ctor_then_var_ctor(int i) {
+  int a [[uninit]] [4];
+  std::construct_at(&a[2], 10);
+  std::construct_at(&a[i], 10); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void loop_unrec() {
+  D a [[uninit]] [4];
+  std::construct_at(&a[0], D{0});
+  for (int i = 1; i < 4; ++i)
+    std::construct_at(&a[i], D{1}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
 // R3:409, R3:410: an unmarked binding of an element is judged by that element
 void unmarked_bind_elem() {
   int a [[uninit]] [4];
@@ -450,6 +464,18 @@ struct Buffer {
     std::construct_at(elem + 1, 1);
     std::construct_at(&elem[1], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
   }
+  // R3:682: push_back, once or twice, at variable offsets
+  int n = 0;
+  void push_two(int x) {
+    std::construct_at(elem + n, x);
+    std::construct_at(elem + n + 1, x);
+    n += 2;
+  }
+  // R3:591: a variable offset after a known one
+  void k_then_push(int x) {
+    std::construct_at(elem, x);
+    std::construct_at(elem + n, x); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  }
 };
 
 //--- pointers.cpp
@@ -540,6 +566,64 @@ void var_ctor(int *p [[ref_to_uninit]], int i) {
   std::construct_at(p + i, 1);
   sink(p);
   std::construct_at(p + 2, 1);
+}
+
+// R3:591: "double initialization? I1 could be == 2": a construction or marked
+// binding at a variable offset after a construction at a known one, or after
+// the referent was initialized
+void k_then_var_ctor(int *p [[ref_to_uninit]], int i) {
+  std::construct_at(p + 2, 1);
+  std::construct_at(p + i, 1); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void start_then_var_bind(int *p [[ref_to_uninit]], int i) {
+  std::construct_at(p, 1);
+  int *q [[ref_to_uninit]] = &p[i]; // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  (void)q;
+}
+void store_then_var_ctor(int *p [[ref_to_uninit]], int i) {
+  *p = 1;
+  std::construct_at(p + i, 1); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:415, R3:682: a construction at a variable offset into fresh memory, and
+// one after another such construction or after a range credit of part of
+// the referent (an append), are accepted; so is a start construction after a
+// variable one (the order R3:591 does not show)
+void var_ctor_twice(int *p [[ref_to_uninit]], int i, int j) {
+  std::construct_at(p + i, 1);
+  std::construct_at(p + j, 2);
+  std::construct_at(p, 3);
+}
+void push_after_fill(int *p [[ref_to_uninit]], int n) {
+  std::uninitialized_fill_n(p, n, 0);
+  std::construct_at(p + n, 1);
+  std::construct_at(p + n + 1, 2);
+  int *q [[ref_to_uninit]] = p + n + 2;
+  (void)q;
+}
+void fill4_then_push(int *p [[ref_to_uninit]], int n) {
+  std::uninitialized_fill_n(p, 4, 0);
+  std::construct_at(p + 4, 1);
+  std::construct_at(p + n, 1);
+}
+
+// R3:415: libstdc++'s reallocation orders: the new element first, then the
+// old ones around it; an append first, then the prefix
+struct R {
+  int v;
+  R(int);
+  ~R();
+};
+void realloc_insert(R *old, int n, int pos, const R &x) {
+  R *p [[ref_to_uninit]] = static_cast<R *>(::operator new((n + 1) * sizeof(R)));
+  std::construct_at(p + pos, x);
+  std::uninitialized_fill(p, p + pos, x);
+  std::uninitialized_fill(p + pos + 1, p + n + 1, x);
+}
+void realloc_append(int n, const R &x) {
+  R *p [[ref_to_uninit]] = static_cast<R *>(::operator new((n + 1) * sizeof(R)));
+  std::construct_at(p + n, x);
+  std::uninitialized_fill_n(p, n, x);
 }
 
 // R3:587: a marked reference to an array
@@ -665,6 +749,26 @@ void offset_destroy_reconstruct(std::span<D> s [[ref_to_uninit]]) {
   std::destroy(s.begin() + 1, s.end());
   std::construct_at(&s[3], D{2});
   std::construct_at(&s[0], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:585-591, the span example: a construction at a variable index after one
+// at a known index
+void init(std::span<D> s [[ref_to_uninit]], int i1) {
+  std::construct_at(&s[2], D{10});
+  std::construct_at(&s[i1], D{10}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:572, R3:1093: a whole construction of a span's or a reference's
+// referent after a construction at a variable index constructs that element
+// again; another variable index is not judged against it
+void span_whole_after_var(std::span<int> s [[ref_to_uninit]], int i, int j) {
+  std::construct_at(&s[i], 1);
+  std::construct_at(&s[j], 2);
+  std::ranges::uninitialized_fill(s, 0); // expected-error {{handle of type 'std::span<int>' marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void ref_whole_after_var(int (&r [[ref_to_uninit]])[4], int i) {
+  std::construct_at(&r[i], 1);
+  std::uninitialized_fill(r, r + 4, 0); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
 //--- multidim.cpp
@@ -1069,6 +1173,43 @@ int array_loop() {
   for (int i = 0; i < 4; ++i)
     std::construct_at(&a[i], i);
   return a[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:572, R3:1093: a recognized loop's first statement is judged once, as a
+// construction from the pointer's start: a second loop constructs every
+// element again
+void fill_marked_twice(int *p [[ref_to_uninit]], int n) {
+  for (int i = 0; i < n; ++i)
+    std::construct_at(p + i, i);
+  for (int i = 0; i < n; ++i)
+    std::construct_at(p + i, i); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void store_then_loop(int *p [[ref_to_uninit]], int n) {
+  *p = 1;
+  for (int i = 0; i < n; ++i)
+    std::construct_at(&p[i], i); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void fill_n_then_loop(int *p [[ref_to_uninit]], int n) {
+  std::uninitialized_fill_n(p, n, 0);
+  for (int i = 0; i < n; ++i)
+    std::construct_at(p + i, i); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+struct Twice {
+  int *elem [[ref_to_uninit]];
+  int n;
+  void fill() {
+    for (int i = 0; i < n; ++i)
+      std::construct_at(elem + i, i);
+    for (int i = 0; i < n; ++i)
+      std::construct_at(elem + i, i); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  }
+};
+
+// R3:591: an unrecognized construct loop after a construction at the start
+void loop_unrec(int *p [[ref_to_uninit]], int n) {
+  std::construct_at(p, 0);
+  for (int i = 1; i < n; ++i)
+    std::construct_at(p + i, 1); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
 // R3:245: a loop of unknown bound through a marked pointer to an array leaves

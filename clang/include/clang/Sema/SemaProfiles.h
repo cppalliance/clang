@@ -532,8 +532,9 @@ public:
   /// by element: the range-for's loop variable, with the loop variable as its
   /// first statement designates it (rangeForElementDesignation), or the
   /// counted loop's pointer P, with P's value as the loop's first statement
-  /// names it, whether the loop steps P itself, and, for a parameter P,
-  /// whether the function modifies P nowhere but in that step; and whether
+  /// names it and that statement's designation of the element (\c P + i,
+  /// \c &P[i], \c P[i]), whether the loop steps P itself, and, for a parameter
+  /// P, whether the function modifies P nowhere but in that step; and whether
   /// the loop body's first statement constructs the element rather than
   /// assigning it or writing it in any state.
   struct LoopInitialization {
@@ -541,6 +542,7 @@ public:
     const DeclRefExpr *Designation = nullptr;
     const ValueDecl *Pointer = nullptr;
     const Expr *PointerValue = nullptr;
+    const Expr *Element = nullptr;
     bool Iterator = false;
     bool PointerUnmodified = false;
     bool Constructs = false;
@@ -624,8 +626,8 @@ public:
   /// element at a constant index (FlowLeafShape::ElementIndex) of what a
   /// marked pointer or pointer member refers to (\c p[2], \c elem[1]), judged
   /// by that element's own state. For a MarkedTarget, an element at a constant
-  /// index of what a marked pointer, pointer member, handle, or reference
-  /// refers to (\c p + 2, \c &s[1]) is tracked the same way.
+  /// or variable index of what a marked pointer, pointer member, handle, or
+  /// reference refers to (\c p + 2, \c &s[i]) is tracked the same way.
   enum class FlowLeafUse {
     Plain,
     MarkedTarget,

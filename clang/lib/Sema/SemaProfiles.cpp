@@ -3633,7 +3633,7 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
                                              : nullptr;
   };
   const ValueDecl *P = nullptr;
-  const Expr *PointerValue = nullptr;
+  const Expr *PointerValue = nullptr, *Element = nullptr;
   // \p E, a DeclRefExpr naming P, or a member access naming it through this.
   auto NamesP = [&](const Expr *E) {
     if (const auto *ME = dyn_cast<MemberExpr>(E))
@@ -3657,6 +3657,7 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
           return false;
         P = PointerOf(Found);
         PointerValue = Found;
+        Element = E;
         return true;
       },
       [&](const Expr *E) {
@@ -3729,6 +3730,7 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
   LoopInitialization LI;
   LI.Pointer = P;
   LI.PointerValue = PointerValue;
+  LI.Element = Element;
   LI.Iterator = Iterator;
   LI.Constructs = *Constructs;
   // A parameter the function modifies nowhere else holds the storage the
@@ -5983,18 +5985,21 @@ bool SemaProfiles::isFlowTrackedLeaf(const ShapeLeaf &Leaf, bool AsPointerValue,
   std::optional<FlowLeafShape> Shape = flowLeafShape(E, Leaf.Arms, Pointee);
   if (!Shape)
     return false;
-  // An element at a constant index of what a marked pointer, handle, or
-  // reference refers to, for an ElementRead or a MarkedTarget: judged by the
-  // element's own state (P4222R2 §4.6).
-  bool ConstantElement =
-      (Use == FlowLeafUse::ElementRead || Use == FlowLeafUse::MarkedTarget) &&
-      Shape->ElementIndex && Shape->ElementFreePrefix == 0;
+  // An element of what a marked pointer, handle, or reference refers to: at a
+  // constant index for an ElementRead, judged by the element's own state
+  // (P4222R2 §4.6); at any index for a MarkedTarget, judged by the elements a
+  // construction at a known position may have reached.
+  bool ElementLeaf =
+      Shape->ElementFreePrefix == 0 &&
+      ((Use == FlowLeafUse::ElementRead && Shape->ElementIndex) ||
+       (Use == FlowLeafUse::MarkedTarget &&
+        (Shape->ElementIndex || Shape->VariableIndex)));
   if (Shape->IsThis) {
     const CXXMethodDecl *MD = enclosingInstanceMethod(CurContext);
     // *elem, elem->m: a marked pointer member's referent or a subobject of
-    // it; an element (elem[1]) only at a constant index.
+    // it; an element (elem[1]) only as an ElementLeaf.
     if (!Shape->PointerMembers.empty())
-      return MD && (!Shape->Subscript || ConstantElement) &&
+      return MD && (!Shape->Subscript || ElementLeaf) &&
              findMarkedPointerMember(MD->getParent(), Shape->PointerMembers);
     if (Shape->Members.empty() && !Shape->Subscript) {
       if (MemberLifecycleUse() && InConstructor()) {
@@ -6039,23 +6044,23 @@ bool SemaProfiles::isFlowTrackedLeaf(const ShapeLeaf &Leaf, bool AsPointerValue,
     return true;
   };
   // *up, up->m: a marked handle's referent or a subobject of it; an element
-  // (s[i], or through an offset handle) only for an ElementRead, or at a
-  // constant index.
-  bool Elements = Use == FlowLeafUse::ElementRead || ConstantElement;
+  // (s[i], or through an offset handle) only for an ElementRead, or as an
+  // ElementLeaf.
+  bool Elements = Use == FlowLeafUse::ElementRead || ElementLeaf;
   if (Shape->ThroughHandle)
     return (!Shape->Subscript || Elements) && isFlowTrackedHandleVar(V) &&
            NoteSubPath(handleValueType(V->getType()));
   // *p, p->m, (*p).m: a marked pointer's referent or a subobject of it; an
-  // element (p[2]) only at a constant index.
+  // element (p[2]) only as an ElementLeaf.
   if (Shape->ThroughPointer)
     return V->getType()->isPointerType() && V->hasAttr<RefToUninitAttr>() &&
-           (!Shape->Subscript || ConstantElement) &&
+           (!Shape->Subscript || ElementLeaf) &&
            NoteSubPath(V->getType()->getPointeeType());
   // u, u.x, arr[i]: an [[uninit]] local as a whole or a subobject of it.
   if (V->hasAttr<UninitAttr>())
     return NoteSubPath(V->getType());
   // r, r.m: a marked reference's referent or a subobject of it; an element
-  // only for an ElementRead, or at a constant index.
+  // only for an ElementRead, or as an ElementLeaf.
   if (V->hasAttr<RefToUninitAttr>() && V->getType()->isReferenceType())
     return (!Shape->Subscript || Elements) &&
            NoteSubPath(V->getType().getNonReferenceType());

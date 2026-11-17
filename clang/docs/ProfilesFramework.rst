@@ -993,17 +993,28 @@ rejected, a construction included:
 as far as the analysis can see -- through a marked pointer, whose extent is
 unknown (``std::uninitialized_move(old, old + n, p)``) -- holds both objects
 and uninitialized slots, so a marked binding of it that does not construct it
-is accepted (``int *q [[ref_to_uninit]] = p;``), while a construction there
-is still rejected.  An element at a constant index -- of an array, or of what
+is accepted (``int *q [[ref_to_uninit]] = p;``), and so is a construction or
+marked binding at a variable index there, an append
+(``std::construct_at(p + n, v)``), while a construction of the storage is
+still rejected.  An element at a constant index -- of an array, or of what
 a marked pointer, reference, or handle refers to (``&a[1]``, ``p + 1``,
 ``&s[1]``) -- is constructed once: a construction or marked binding of it is
 judged by that element alone, rejected once it may hold an object
 (``std::construct_at(&a[1])`` twice, ``std::construct_at(&s[0])`` after a
 fill of all of ``s``) and accepted while it holds none, whatever the rest of
-the storage holds.  A construction at a variable index constructs no element
-the analysis follows.  A destroy of the element at index 0 ends the object a
-construction began there, an element destroyed at a constant index or by a
-range destroy of constant bounds or to the storage's end
+the storage holds.  A construction or marked binding at a variable index
+(``std::construct_at(&a[i], v)``, ``p + i``, ``&s[i]``) is rejected once a
+construction at a known position or a credit may have reached the storage --
+an element of it, or its start (§4.6: ``I1`` could be ``2``) -- but not
+because of another at a variable index.  It constructs no element the
+analysis follows, but in an array, or through a marked handle or reference,
+it makes a later construction of the whole storage a second one.  The first
+statement of a recognized counted loop (below) is judged once, as a
+construction from the pointer's start when the loop is entered, so a second
+such loop over the same storage is rejected.  A destroy of the element at
+index 0 ends the object a construction began there, an element destroyed at
+a constant index or by a range destroy of constant bounds or to the
+storage's end
 (``std::destroy(a + 1, a + 4)``, ``std::destroy(s.begin() + 1, s.end())``)
 may be constructed there again, and a binding through an iterator or a
 handle's member call (``*it``, a range-for's element, ``s.data()``) or an

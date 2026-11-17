@@ -3566,6 +3566,11 @@ struct BindingLeaf {
   /// marked target, by their construction (judgeBindingSite).
   std::optional<uint32_t> ElementIndex;
   uint32_t ElementSpan = 1;
+  /// A marked target's leaf naming an element at an index the analysis does
+  /// not resolve (TrackedStorage::Resolution::VariableIndex): rejected where a
+  /// construction at a known position may have reached the storage
+  /// (judgeBindingSite).
+  bool VariableIndex = false;
   /// A marked target's leaf a construction names elements of: the elements
   /// [first, second) of Entity's referent a range covers (rangeElements), or,
   /// with CoversNamed, the elements the leaf names at a constant index. The
@@ -4265,9 +4270,34 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
              return true;
            });
   };
+  // A leaf at an index the analysis does not resolve may name an element a
+  // construction at a known position, or a credit, may have reached: one of
+  // the storage's elements, or its start (P4222R2 §4.6) -- unless a range
+  // credit initialized the storage in part, whose rest it may name.
+  auto VariableReached = [&](const BindingLeaf &L) {
+    std::optional<unsigned> R =
+        L.VariableIndex && L.Entity && !St.has(*L.Entity, FlowState::Offset)
+            ? referent(*L.Entity, St, Storage)
+            : std::nullopt;
+    if (!R || St.has(*R, FlowState::RangePart))
+      return false;
+    auto Reached = [&](unsigned I) {
+      return St.has(I, FlowState::Must) || St.has(I, FlowState::Constructed);
+    };
+    if (Reached(*R))
+      return true;
+    for (unsigned I = Storage.Entities[*R].Elems.first,
+                  N = Storage.Entities[*R].Elems.second;
+         I != N; ++I)
+      if (Reached(I))
+        return true;
+    return false;
+  };
   if (Site.TargetMarked) {
-    if ((Acc == LeafState::Initialized || Acc == LeafState::Mixed ||
-         (!Site.AssertUninit && llvm::any_of(Site.Leaves, MayBeConstructed))) &&
+    bool Reached =
+        !Site.AssertUninit && (llvm::any_of(Site.Leaves, MayBeConstructed) ||
+                               llvm::any_of(Site.Leaves, VariableReached));
+    if ((Acc == LeafState::Initialized || Acc == LeafState::Mixed || Reached) &&
         !ElementsUnconstructed()) {
       PendingViolation V{diag::err_init_ref_to_uninit_requires_uninit, Site.Loc,
                          Shape};
@@ -6212,11 +6242,15 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
     }
     // A construction at an element of what a marker refers to whose index the
     // analysis does not resolve may have written its storage and any of its
-    // elements, and constructs none.
+    // elements, and constructs none of them; through a marked handle or
+    // reference, whose whole referent a construction may name, it constructs
+    // that referent in part.
     if (Kind == DefAssignEventKind::Write && Constructs && !L.R.Entity &&
         L.ElementAt && L.ElementAt->Pos == EventPos::Variable) {
       DefAssignEvent Ev{DefAssignEventKind::MayWrite, L.ElementAt->Entity, At};
       Ev.Pos = EventPos::Variable;
+      if (!Storage.Entities[L.ElementAt->Entity].PointerReferent)
+        Ev.Constructs = ConstructExtent::Offset;
       Events.push_back(Ev);
     }
     if (L.R.Entity && !L.R.Subobject) {
@@ -6580,12 +6614,16 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
 /// [[must_init]] parameter would (TrackedStorage::EntryTargets); an index
 /// loop over any other marked pointer -- a variable, a parameter, or a pointer
 /// member of the current object -- credits what the pointer refers to there
-/// from its start on, as std::uninitialized_fill_n would.
+/// from its start on, as std::uninitialized_fill_n would. A credited index
+/// loop's first statement's designation of the element goes to
+/// \p LoopElements with the pointer's value, its binding judged once, as a
+/// construction from the pointer's start (extractStdInitEvents).
 static void
 appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
                   const TrackedStorage &Storage, EdgeEventMap &EdgeEvents,
                   llvm::SmallPtrSetImpl<const VarDecl *> &Credited,
                   llvm::SmallPtrSetImpl<const DeclRefExpr *> &Designations,
+                  llvm::DenseMap<const Expr *, const Expr *> &LoopElements,
                   SmallVectorImpl<const Expr *> &UnresolvedLeaves) {
   for (const CFGBlock *Cond : cfg) {
     const Stmt *Term = Cond->getTerminatorStmt();
@@ -6615,6 +6653,8 @@ appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
           continue;
         Ev.Idx = Target->Referent;
         EdgeEvents[Edge].push_back(Ev);
+        if (!LI->Iterator)
+          LoopElements[LI->Element] = LI->PointerValue;
         continue;
       }
       // An index loop over any other marked pointer credits what the pointer
@@ -6631,6 +6671,7 @@ appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
       Ev.Designated = LI->PointerValue->getType()->getPointeeType();
       Ev.Pos = EventPos::OpenEnded;
       EdgeEvents[Edge].push_back(Ev);
+      LoopElements[LI->Element] = LI->PointerValue;
       continue;
     }
     const auto *Loop = cast<CXXForRangeStmt>(Term);
@@ -7214,8 +7255,9 @@ static void extractStdInitEvents(
   // The recognized loops' credits, and the bindings they stand for.
   llvm::SmallPtrSet<const VarDecl *, 4> Credited;
   llvm::SmallPtrSet<const DeclRefExpr *, 4> Designations;
+  llvm::DenseMap<const Expr *, const Expr *> LoopElements;
   appendLoopCredits(S, D, cfg, Storage, EdgeEvents, Credited, Designations,
-                    UnresolvedLeaves);
+                    LoopElements, UnresolvedLeaves);
 
   // Pass two: the events, in CFG element order.
   for (const CFGBlock *B : cfg) {
@@ -7757,6 +7799,7 @@ static void extractStdInitEvents(
             L.ElementIndex = R.ElementIndex;
             L.ElementSpan = R.ElementSpan;
           }
+          L.VariableIndex = TargetMarked && !R.ElementIndex && R.VariableIndex;
           if (TargetMarked && R.ElementIndex && R.ElementExact) {
             L.Covers = {*R.ElementIndex, *R.ElementIndex + R.ElementSpan};
             L.CoversNamed = true;
@@ -8094,6 +8137,34 @@ static void extractStdInitEvents(
                            (SemaProfiles::isHandleType(T) &&
                             SemaProfiles::isAssignmentSource(Parm)))) {
                   size_t First = Sites.size();
+                  // A credited index loop's first statement initializing its
+                  // element is judged once, as a construction from the
+                  // pointer's start against the state the loop enters with:
+                  // the body reaches the storage in that statement alone
+                  // (appendLoopCredits).
+                  if (const Expr *PV =
+                          Parm && Roles.isMarkedParam(Parm)
+                              ? LoopElements.lookup(Arg->IgnoreParenImpCasts())
+                              : nullptr) {
+                    bool AsPointerValue;
+                    if (const Expr *Operand =
+                            SemaProfiles::bindingSourceOperand(Arg, T,
+                                                               AsPointerValue))
+                      SemaProfiles::forEachTargetLeaf(
+                          Operand, [&](const SemaProfiles::ShapeLeaf &Leaf) {
+                            JudgedLeaves.insert(Leaf.E);
+                          });
+                    AddBinding(K::Parameter, Loc, /*TargetMarked=*/true, T, PV,
+                               nullptr, CallLike, /*EveryPath=*/false,
+                               /*AsRange=*/false, Parm);
+                    for (BindingSite &Site : llvm::drop_begin(Sites, First)) {
+                      Site.AssertUninit =
+                          Roles.roleOf(Parm) ==
+                          SemaProfiles::KnownParamRole::AssertUninit;
+                      Site.Constructs = Roles.initializesParam(Parm);
+                    }
+                    return;
+                  }
                   // A credited range-for's first statement constructing its
                   // element through an unmarked loop variable binds the
                   // range's element, judged as the variable's marked binding

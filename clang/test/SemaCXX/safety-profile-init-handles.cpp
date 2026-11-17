@@ -365,12 +365,12 @@ struct S {
 };
 
 // The paper's span example (P4222R2 §4.6): an element of a marked span is
-// uninitialized memory
+// uninitialized memory, and a variable index may name the constructed one
 void init(std::span<X> s [[ref_to_uninit]], int i1, int i2) {
   int *q = &s.front().v; // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
   std::construct_at(&s[2], 10);
   X y = s[i2]; // expected-error {{reference to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
-  std::construct_at(&s[i1], 10);
+  std::construct_at(&s[i1], 10); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
   (void)q, (void)y;
 }
 
