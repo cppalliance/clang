@@ -1674,7 +1674,12 @@ whose every element has an element entity credits those elements alone.  A
 construction over an interval whose every element has an element entity
 (``BindingLeaf::Covers``) is judged by those elements alone when none may be
 written or constructed, so fills of disjoint parts of an array are accepted
-in either order; otherwise by its storage.  A read or an
+in either order; otherwise by its storage.  So is a construction of the
+elements a leaf names at a constant index, when each was destroyed since
+(``CoversNamed``).  Dense storage whose every element is initialized is
+initialized whole (``Promote``): it takes ``Must`` and ``WholeRange``, and
+``Constructed`` when every element is constructed, while its elements keep
+their own state.  A read or an
 unmarked binding of elements at a constant index is initialized where each is
 initialized on every path and the storage has no pending member
 (``leafState``), and otherwise judged as without them: below an owned array
@@ -1769,9 +1774,11 @@ Deliberate Strictnesses
   as the unmarked-direction binding after such a call: ``[[must_init]]`` on
   the callee's parameter or suppression.
 - Storage destroyed whole stays destroyed until it is initialized whole:
-  constructing its elements one by one after ``std::destroy(arr, arr + 2)``
-  leaves it destroyed, so its scope-exit destructor or a second whole destroy
-  is rejected by ``double_destroy``.  The remedies are a whole-range
+  constructing the elements of an array of more than 16 elements one by one
+  after ``std::destroy(arr, arr + n)``, or of one whose elements are not all
+  constructed at constant indices, leaves it destroyed, so its scope-exit
+  destructor or a second whole destroy is rejected by ``double_destroy``.
+  The remedies are a whole-range
   ``std::uninitialized_*`` credit or suppression.  A credit through an
   argument naming several storages initializes none of them whole either:
   after ``std::destroy_at(c ? &a : &b)``, ``std::construct_at(c ? &a : &b)``

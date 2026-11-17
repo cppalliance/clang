@@ -28,6 +28,10 @@
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
 
 // std::init: an element of an array the body names at a constant index has
 // state of its own (ProfilesFramework.rst, "Reads of Uninitialized
@@ -202,6 +206,7 @@ int leading_unrelated_error = undeclared_identifier;
 struct D {
   int v;
 };
+void sink(const int *);
 
 // R3:587: the element constructed at a constant index is initialized
 int k_ctor_read() {
@@ -280,6 +285,57 @@ int range_destroy_read() {
   std::destroy(&a[1], &a[4]);
   return a[0].v + a[3].v; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
 }
+
+// R3:1092: an array every element of which is constructed at a constant
+// index is initialized whole, for a whole use and at a variable index
+void k_ctor_all_then_whole() {
+  int a [[uninit]] [2];
+  std::construct_at(&a[0], 1);
+  std::construct_at(&a[1], 2);
+  sink(a);
+}
+int k_ctor_all_then_var(int i) {
+  int a [[uninit]] [2];
+  std::construct_at(&a[0], 1);
+  std::construct_at(&a[1], 2);
+  return a[i];
+}
+
+// R3:352: an array some element of which is not constructed is not
+int k_ctor_some_then_var(int i) {
+  int a [[uninit]] [3];
+  std::construct_at(&a[0], 1);
+  std::construct_at(&a[1], 2);
+  return a[i]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:410: a marked binding of an element of an array initialized whole
+void promoted_bind() {
+  int a [[uninit]] [2];
+  std::construct_at(&a[0], 1);
+  std::construct_at(&a[1], 2);
+  int *q [[ref_to_uninit]] = a + 1; // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  (void)q;
+}
+
+// R3:572, R3:591: a construction at a variable index into an array
+// initialized whole
+void promoted_var_ctor(int i) {
+  int a [[uninit]] [2];
+  std::construct_at(&a[0], 1);
+  std::construct_at(&a[1], 2);
+  std::construct_at(&a[i], 3); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:425: a [[must_init]] reference to an array is initialized by a
+// construction of every element, not of some
+void ref_array_elems(int (&r [[must_init]])[2]) {
+  std::construct_at(&r[0], 1);
+  std::construct_at(&r[1], 2);
+}
+void ref_array_some(int (&r [[must_init]])[2]) { // expected-note {{declared here}}
+  std::construct_at(&r[0], 1);
+} // expected-error {{storage referred to by parameter 'r' is not initialized on every path that returns}}
 
 //--- members.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
@@ -639,6 +695,73 @@ int ptr_to_owned_read() {
   int *p [[ref_to_uninit]] = a;
   std::uninitialized_fill(p, p + 4, 0);
   return p[2] + a[2]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+//--- destroys.cpp
+// no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
+[[profiles::enforce(std::init)]];
+
+#include <array>
+#include <memory>
+
+#ifdef LEADING_ERROR
+int leading_unrelated_error = undeclared_identifier;
+// expected-error@-1 {{use of undeclared identifier 'undeclared_identifier'}}
+// no-profiles-error@-2 {{use of undeclared identifier 'undeclared_identifier'}}
+#endif
+
+struct D {
+  int v;
+  ~D();
+};
+
+// R3:572, R3:1094: every element constructed again after a whole destroy;
+// the scope exit destroys each once
+void whole_destroy_then_elems() {
+  D a [[uninit]] [2];
+  std::uninitialized_fill(a, a + 2, D{1});
+  std::destroy(a, a + 2);
+  std::construct_at(&a[0], D{2});
+  std::construct_at(&a[1], D{3});
+}
+
+// R3:1094: one element constructed again after a whole destroy; the scope
+// exit destroys the other again
+void whole_destroy_then_one() {
+  D a [[uninit]] [2]; // expected-note {{'a' is destroyed at the end of its scope}}
+  std::uninitialized_fill(a, a + 2, D{1});
+  std::destroy(a, a + 2);
+  std::construct_at(&a[0], D{2});
+} // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor}}
+
+// R3:572: an element destroyed after a whole fill is constructed again; the
+// other stays initialized
+int destroy_reconstruct() {
+  D a [[uninit]] [2];
+  std::uninitialized_fill(a, a + 2, D{1});
+  std::destroy_at(&a[1]);
+  int r = a[0].v;
+  std::construct_at(&a[1], D{2});
+  return r;
+}
+
+// R3:572: an element of a std::array constructed again after its destroy
+void class_elems() {
+  std::array<D, 2> a [[uninit]];
+  std::construct_at(a.data(), D{1});
+  std::construct_at(a.data() + 1, D{2});
+  std::destroy_at(a.data() + 1);
+  std::construct_at(a.data() + 1, D{3});
+}
+
+// R3:591: a construction at a variable index may have constructed the
+// destroyed element again
+void destroy_then_var_ctor(int i) {
+  D a [[uninit]] [3];
+  std::uninitialized_fill(a, a + 3, D{1});
+  std::destroy_at(&a[1]);
+  std::construct_at(&a[i], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  std::construct_at(&a[1], D{3}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
 //--- std-array.cpp

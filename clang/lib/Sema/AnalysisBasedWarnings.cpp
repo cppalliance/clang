@@ -3564,11 +3564,14 @@ struct BindingLeaf {
   /// ElementSpan elements from ElementIndex is (leafState).
   std::optional<uint32_t> ElementIndex;
   uint32_t ElementSpan = 1;
-  /// A marked target's leaf a range construction begins at: the elements
-  /// [first, second) of Entity's referent the range covers (rangeElements),
-  /// by which the construction is judged when each has an Element entity
-  /// and none may be written or constructed (judgeBindingSite).
+  /// A marked target's leaf a construction names elements of: the elements
+  /// [first, second) of Entity's referent a range covers (rangeElements), or,
+  /// with CoversNamed, the elements the leaf names at a constant index. The
+  /// construction is judged by them alone when each has an Element entity
+  /// and none may be written or constructed -- the named ones also destroyed
+  /// since (judgeBindingSite).
   std::optional<std::pair<uint32_t, uint32_t>> Covers;
+  bool CoversNamed = false;
 };
 
 /// A ref_to_uninit binding site derived from a CFG element: the construct's
@@ -4208,9 +4211,10 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
         return R && St.has(*R, FlowState::RangePart);
       }))
     return;
-  // A range construction whose every leaf covers elements that each have an
+  // A construction whose every leaf covers elements that each have an
   // Element entity is judged by those elements alone: none may be written or
-  // constructed (P4222R2 §4.6).
+  // constructed, and one a leaf names at a constant index must have been
+  // destroyed since (P4222R2 §4.6).
   auto ElementsUnconstructed = [&] {
     return Site.Constructs &&
            llvm::all_of(Site.Leaves, [&](const BindingLeaf &L) {
@@ -4223,7 +4227,8 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
              for (uint32_t I = L.Covers->first; I != L.Covers->second; ++I) {
                std::optional<unsigned> E = Storage.elementEntity(*R, I);
                if (!E || St.has(*E, FlowState::May) ||
-                   St.has(*E, FlowState::Constructed))
+                   St.has(*E, FlowState::Constructed) ||
+                   (L.CoversNamed && !St.has(*E, FlowState::MayDestroyed)))
                  return false;
              }
              return true;
@@ -4496,10 +4501,32 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
   auto MayWrite = [&](unsigned I) {
     St.update(I, FlowState::May, FlowState::EntryAsserted);
   };
+  // Dense storage \p R whose every element is initialized is initialized
+  // whole, and constructed when every element is; its elements keep their
+  // own state.
+  auto Promote = [&](unsigned R) {
+    auto [First, Last] = Storage.Entities[R].Elems;
+    if (!Storage.Entities[R].Dense || First == Last)
+      return;
+    uint16_t Constructed = FlowState::Constructed;
+    for (unsigned I = First; I != Last; ++I) {
+      if (!St.has(I, FlowState::Must))
+        return;
+      if (!St.has(I, FlowState::Constructed))
+        Constructed = 0;
+    }
+    St.update(R,
+              FlowState::Must | FlowState::May | FlowState::WholeRange |
+                  Constructed,
+              FlowState::MayUnassigned | FlowState::MayDestroyed |
+                  FlowState::EntryAsserted);
+  };
   // Write the Element entities of the storage \p R that a Write or MayWrite
   // \p Ev reaches (EventPos) -- may-write them with \p May, through an
   // offset handle, or where the position reaches them only possibly -- and
-  // mark those a construction at a known position reaches constructed.
+  // mark those a construction at a known position reaches constructed; dense
+  // storage whose elements are then all initialized is initialized whole
+  // (Promote).
   auto WriteElements = [&](const DefAssignEvent &Ev, unsigned R, bool May) {
     if (Ev.Sub.Class ||
         Storage.Entities[R].Elems.first == Storage.Entities[R].Elems.second)
@@ -4552,6 +4579,8 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
                       ? FlowState::MayDestroyed
                       : 0);
     });
+    if (!May && Certain)
+      Promote(R);
   };
   // True if the range credit \p Ev covers the whole extent of the storage
   // \p R it reaches: an Interval from its start to its known extent.
@@ -7617,6 +7646,10 @@ static void extractStdInitEvents(
             L.ElementIndex = R.ElementIndex;
             L.ElementSpan = R.ElementSpan;
           }
+          if (TargetMarked && R.ElementIndex && R.ElementExact) {
+            L.Covers = {*R.ElementIndex, *R.ElementIndex + R.ElementSpan};
+            L.CoversNamed = true;
+          }
           if (L.Element || L.PointerElement)
             L.State = Form();
           // A value copy through a pointer to data member reads what the
@@ -7958,7 +7991,7 @@ static void extractStdInitEvents(
                           creditsInitializingParam(Storage, CallLike, Roles,
                                                    Parm, Arg));
                   // A range construction's leaf covers the elements of
-                  // constant bounds the range does.
+                  // constant bounds the range does, and no other.
                   std::optional<ElementPosition> Covers =
                       Parm && Roles.isMarkedParam(Parm)
                           ? rangeElements(Storage, CallLike, Roles, Parm, Arg)
@@ -7968,10 +8001,14 @@ static void extractStdInitEvents(
                         Parm && Roles.roleOf(Parm) ==
                                     SemaProfiles::KnownParamRole::AssertUninit;
                     Site.Constructs = Parm && Roles.initializesParam(Parm);
-                    if (Covers && Covers->Pos == EventPos::Interval)
-                      for (BindingLeaf &L : Site.Leaves)
-                        if (L.Entity == Covers->Entity)
+                    if (Covers)
+                      for (BindingLeaf &L : Site.Leaves) {
+                        L.Covers.reset();
+                        L.CoversNamed = false;
+                        if (Covers->Pos == EventPos::Interval &&
+                            L.Entity == Covers->Entity)
                           L.Covers = {Covers->Lo, Covers->Hi};
+                      }
                   }
                 }
               });

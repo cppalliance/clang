@@ -577,7 +577,8 @@ the storage is initialized on every path reaching the read (§1.3) -- by a
 whole-entity store, a ``[[must_init]]`` or ``[[now_init]]`` call, or
 ``std::construct_at``; an element at a constant index (``arr[1]``,
 ``p[2]``, ``s[2]``) also by a construction of that element (§4.6), while one
-at a variable index (``arr[i]``) needs the storage initialized; a path
+at a variable index (``arr[i]``) needs the storage initialized, as an array
+of at most 16 elements is once each of its elements is; a path
 past a mutable alias of the pointer, which leaves the referent's state
 unknown, does not count against the read (see
 `Binding Pointers and References`_):
@@ -937,7 +938,9 @@ it refers to no storage the analysis identifies.  Passing
 to a ``[[ref_to_uninit]]`` parameter is judged the same way and asserts
 nothing after the call.  A construction of an element at a constant index
 (``std::construct_at(&a[1], v)``, ``std::construct_at(p + 1, v)``)
-initializes that element alone (§4.6).  Element
+initializes that element alone (§4.6), and an array of at most 16 elements
+whole once every element is initialized: a marked binding of one of them
+(``a + 1``) or a construction at a variable index is then rejected.  Element
 accesses (``p[i]``, ``a[0]``) are never initialized by an element store, and
 a store through a conditional target (``(c ? p : q) = e``) initializes
 neither arm for the purpose of a later marked binding.  A lambda's or
@@ -987,7 +990,8 @@ and uninitialized slots, so a marked binding of it that does not construct it
 is accepted (``int *q [[ref_to_uninit]] = p;``), while a construction there
 is still rejected.  Constructions of elements past the first are not judged
 against each other, a destroy of the element at index 0 ends the object a
-construction began there, and a binding through an iterator or a handle's
+construction began there, an element destroyed at a constant index may be
+constructed there again, and a binding through an iterator or a handle's
 member call (``*it``, a range-for's element, ``s.data()``) or an offset
 handle are judged by the state on every path alone.  A marked reference loop
 variable of a range-for binds an element of its range, so its binding is
