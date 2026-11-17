@@ -24,6 +24,10 @@
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/multidim.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/multidim.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/multidim.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/ranges.cpp
 
 // std::init: an element of an array the body names at a constant index has
 // state of its own (ProfilesFramework.rst, "Reads of Uninitialized
@@ -78,6 +82,18 @@ public:
 };
 } // namespace __gnu_cxx
 
+//--- sys/algorithm
+// The shapes of libstdc++ 15's <algorithm>.
+#pragma once
+#include <iterator>
+namespace std {
+template <class FwdIt, class T> void fill(FwdIt first, FwdIt last, const T &v);
+template <class OutIt, class Size, class T>
+OutIt fill_n(OutIt first, Size n, const T &v);
+template <class InIt, class OutIt>
+OutIt copy(InIt first, InIt last, OutIt result);
+} // namespace std
+
 //--- sys/memory
 // The shapes of libstdc++ 15's <memory>.
 #pragma once
@@ -99,6 +115,25 @@ struct __uninitialized_fill_fn {
 };
 inline constexpr __uninitialized_fill_fn uninitialized_fill{};
 } // namespace ranges
+template <class T> struct default_delete {
+  void operator()(T *p) const;
+};
+template <class T> struct default_delete<T[]> {
+  template <class U> void operator()(U *p) const;
+};
+template <class T, class D = default_delete<T>> class unique_ptr;
+template <class T, class D> class unique_ptr<T[], D> {
+  T *_M_p;
+
+public:
+  using pointer = T *;
+  using element_type = T;
+  template <class U> explicit unique_ptr(U p) noexcept;
+  unique_ptr(unique_ptr &&) = default;
+  ~unique_ptr() noexcept;
+  T &operator[](size_t i) const;
+  pointer get() const noexcept;
+};
 } // namespace std
 
 //--- sys/span
@@ -479,6 +514,123 @@ int sparse() {
   int m [[uninit]] [64][64];
   std::construct_at(&m[10][20], 5);
   return m[10][20];
+}
+
+//--- ranges.cpp
+// no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
+[[profiles::enforce(std::init)]];
+
+#include <algorithm>
+#include <memory>
+#include <span>
+
+#ifdef LEADING_ERROR
+int leading_unrelated_error = undeclared_identifier;
+// expected-error@-1 {{use of undeclared identifier 'undeclared_identifier'}}
+// no-profiles-error@-2 {{use of undeclared identifier 'undeclared_identifier'}}
+#endif
+
+// R3:158: a fill of the second half, then of the first, initializes every
+// element; the second fill constructs elements the first did not
+int halves() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a + 2, a + 4, 0);
+  std::uninitialized_fill(a, a + 2, 0);
+  return a[0] + a[3];
+}
+
+// R3:158: the two halves in natural order
+int halves_natural() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 2, 0);
+  std::uninitialized_fill(a + 2, a + 4, 0);
+  return a[1] + a[2];
+}
+
+// R3:572: overlapping fills construct element 2 twice
+void overlap() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 3, 0);
+  std::uninitialized_fill(a + 2, a + 4, 0); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:482: an element a counted prefix fill covers is initialized
+int prefix_fill_read_in() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill_n(a, 2, 0);
+  return a[1];
+}
+
+// R3:352: an element past an interval of constant bounds is not
+int past_interval() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a + 1, a + 3, 0);
+  return a[2] + a[3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:482: a row of a 2-D array is initialized by its fill, another row is
+// not
+int row_fill() {
+  int m [[uninit]] [3][4];
+  std::uninitialized_fill(m[1], m[1] + 4, 0);
+  return m[1][3] + m[2][0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:158: a fill from the first element's address over every element
+// initializes the array whole
+int flat_fill(int i, int j) {
+  int m [[uninit]] [3][4];
+  std::uninitialized_fill(&m[0][0], &m[0][0] + 12, 0);
+  return m[i][j] + m[0][0];
+}
+int from_elem0(int i) {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(&a[0], &a[0] + 4, 0);
+  return a[i];
+}
+
+// R3:578: an element-assigning algorithm over a prefix of constant bounds
+// initializes its elements
+int fill_prefix() {
+  int a [[uninit]] [4];
+  std::fill(a, a + 2, 0);
+  return a[1] + a[2]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:578: a range whose end is in other storage initializes nothing
+void fill_other_end(int (&b)[4]) {
+  int a [[uninit]] [4];
+  std::fill(a, b + 4, 0); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+}
+
+// R3:482: a constant count through a marked pointer initializes the elements
+// it covers; an element past them is judged by form
+int fill_4_read(int *p [[ref_to_uninit]]) {
+  std::uninitialized_fill_n(p, 4, 0);
+  return p[3] + p[4]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:482: a prefix of a marked span from its begin()
+int prefix_then_read(std::span<int> s [[ref_to_uninit]]) {
+  std::uninitialized_fill(s.begin(), s.begin() + 2, 0);
+  return s[1] + s[2]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:753: a marked std::unique_ptr<int[]> filled through get()
+int uptr_fill_read() {
+  std::unique_ptr<int[]> up [[ref_to_uninit]](new int[4]);
+  std::uninitialized_fill_n(up.get(), 4, 0);
+  return up[2];
+}
+
+// R3:482: a marked pointer bound to a decayed array has a referent of its
+// own: a fill through it initializes that referent's elements, not the
+// array's
+int ptr_to_owned_read() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::uninitialized_fill(p, p + 4, 0);
+  return p[2] + a[2]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
 }
 
 //--- std-array.cpp

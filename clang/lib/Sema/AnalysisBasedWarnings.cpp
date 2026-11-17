@@ -2399,6 +2399,34 @@ struct TrackedStorage {
     EntryTargets.push_back({P, Pointee, Idx});
   }
 
+  /// The storage entity that gets the Element entities of what a leaf
+  /// resolving to entity \p Idx names (collectElementDesignations): an
+  /// [[uninit]] local, a constructor's member tracked whole, the referent of
+  /// a marked pointer, reference, handle, or pointer member, a construction
+  /// alias's, or, for an obligated parameter's Pointee, its ParamReferent.
+  std::optional<unsigned> elementStorage(unsigned Idx) const {
+    for (const EntryTarget &T : EntryTargets)
+      if (T.Pointee == Idx)
+        return T.Referent;
+    const TrackedEntity &E = Entities[Idx];
+    switch (E.K) {
+    case TrackedEntity::Kind::CurrentObjectMember:
+      if (!E.Whole)
+        return std::nullopt;
+      [[fallthrough]];
+    case TrackedEntity::Kind::WholeLocal:
+      if (E.Lifecycle)
+        return std::nullopt;
+      [[fallthrough]];
+    case TrackedEntity::Kind::Pointee:
+    case TrackedEntity::Kind::MemberPointee:
+    case TrackedEntity::Kind::ParamReferent:
+    case TrackedEntity::Kind::ConstructAlias:
+      return Idx;
+    default:
+      return std::nullopt;
+    }
+  }
   /// The Element entity of the storage entity \p Storage at the base-element
   /// index \p Index, if tracked.
   std::optional<unsigned> elementEntity(unsigned Storage,
@@ -3536,6 +3564,11 @@ struct BindingLeaf {
   /// ElementSpan elements from ElementIndex is (leafState).
   std::optional<uint32_t> ElementIndex;
   uint32_t ElementSpan = 1;
+  /// A marked target's leaf a range construction begins at: the elements
+  /// [first, second) of Entity's referent the range covers (rangeElements),
+  /// by which the construction is judged when each has an Element entity
+  /// (judgeBindingSite).
+  std::optional<std::pair<uint32_t, uint32_t>> Covers;
 };
 
 /// A ref_to_uninit binding site derived from a CFG element: the construct's
@@ -4175,9 +4208,31 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
         return R && St.has(*R, FlowState::RangePart);
       }))
     return;
+  // A range construction whose every leaf covers elements that each have an
+  // Element entity is judged by those elements alone: none may be
+  // initialized or constructed (P4222R2 §4.6).
+  auto ElementsUnconstructed = [&] {
+    return Site.Constructs &&
+           llvm::all_of(Site.Leaves, [&](const BindingLeaf &L) {
+             std::optional<unsigned> R =
+                 L.Covers && L.Entity && !St.has(*L.Entity, FlowState::Offset)
+                     ? referent(*L.Entity, St, Storage)
+                     : std::nullopt;
+             if (!R)
+               return false;
+             for (uint32_t I = L.Covers->first; I != L.Covers->second; ++I) {
+               std::optional<unsigned> E = Storage.elementEntity(*R, I);
+               if (!E || St.has(*E, FlowState::Must) ||
+                   St.has(*E, FlowState::Constructed))
+                 return false;
+             }
+             return true;
+           });
+  };
   if (Site.TargetMarked) {
-    if (Acc == LeafState::Initialized || Acc == LeafState::Mixed ||
-        (!Site.AssertUninit && llvm::any_of(Site.Leaves, MayBeConstructed))) {
+    if ((Acc == LeafState::Initialized || Acc == LeafState::Mixed ||
+         (!Site.AssertUninit && llvm::any_of(Site.Leaves, MayBeConstructed))) &&
+        !ElementsUnconstructed()) {
       PendingViolation V{diag::err_init_ref_to_uninit_requires_uninit, Site.Loc,
                          Shape};
       V.HandleType = Site.HandleType;
@@ -4498,6 +4553,12 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
                       : 0);
     });
   };
+  // True if the range credit \p Ev covers the whole extent of the storage
+  // \p R it reaches: an Interval from its start to its known extent.
+  auto CoversExtent = [&](const DefAssignEvent &Ev, unsigned R) {
+    return Ev.Range != RangeCredit::None && Ev.Pos == EventPos::Interval &&
+           Ev.Lo == 0 && Storage.extentOf(R) == std::optional<uint64_t>(Ev.Hi);
+  };
   // The construction bits and the range bits, which a whole destroy,
   // release, reset, escape, or uninitialized assertion clears.
   constexpr uint16_t ConstructBits =
@@ -4553,8 +4614,9 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         WriteStorage(Ev, *R, Write);
         if (Ev.SkipUninitMembers)
           St.update(*R, FlowState::MembersPending);
-        if (Ev.Range == RangeCredit::Whole &&
-            !Storage.Entities[*R].PointerReferent)
+        if ((Ev.Range == RangeCredit::Whole &&
+             !Storage.Entities[*R].PointerReferent) ||
+            CoversExtent(Ev, *R))
           St.update(*R, FlowState::WholeRange);
         else if (Ev.Range != RangeCredit::None)
           St.update(*R, FlowState::RangePart);
@@ -4575,8 +4637,21 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
     case DefAssignEventKind::MayWrite:
       Construct(Ev);
       if (std::optional<unsigned> R = WriteTarget(Ev)) {
+        // A range from a position in the storage that covers its whole
+        // extent writes it whole; any other writes the elements it covers.
+        if (CoversExtent(Ev, *R) && !St.has(Ev.Idx, FlowState::Offset)) {
+          WriteStorage(Ev, *R, Write);
+          if (Ev.SkipUninitMembers)
+            St.update(*R, FlowState::MembersPending);
+          St.update(*R, FlowState::WholeRange);
+          WriteElements(Ev, *R, /*May=*/false);
+          break;
+        }
         WriteStorage(Ev, *R, MayWrite);
-        WriteElements(Ev, *R, /*May=*/true);
+        WriteElements(
+            Ev, *R,
+            /*May=*/Ev.Range == RangeCredit::None ||
+                (Ev.Pos != EventPos::Interval && Ev.Pos != EventPos::ToEnd));
       }
       break;
     case DefAssignEventKind::Copy: {
@@ -5294,15 +5369,25 @@ struct StoragePosition {
 };
 
 /// The position the pointer or iterator \p E designates: \c X (a decayed
-/// array), \c &X[K], \c P + K, std::begin, std::data, or std::end of \c X
-/// (or the std::ranges objects of those names), \c X.begin(), \c X.data(),
-/// or \c X.end(), or a pointer variable's own position; an explicit cast
-/// designates none.
+/// array), \c &X[K], \c P + K (a class iterator's operator+ too), std::begin,
+/// std::data, or std::end of \c X (or the std::ranges objects of those
+/// names), \c X.begin(), \c X.data(), \c X.get(), or \c X.end(), or a
+/// pointer variable's own position; an explicit cast designates none.
 static std::optional<StoragePosition> storagePosition(const ASTContext &Ctx,
                                                       const Expr *E) {
   E = E->IgnoreImplicit()->IgnoreParenImpCasts();
   if (E->getType()->isArrayType())
     return StoragePosition{E};
+  if (const auto *OCE = dyn_cast<CXXOperatorCallExpr>(E);
+      OCE && OCE->getOperator() == OO_Plus && OCE->getNumArgs() == 2 &&
+      SemaProfiles::isHandleType(OCE->getType())) {
+    std::optional<StoragePosition> Pos = storagePosition(Ctx, OCE->getArg(0));
+    std::optional<llvm::APSInt> K = OCE->getArg(1)->getIntegerConstantExpr(Ctx);
+    if (!Pos || Pos->AtEnd || !K || K->isNegative())
+      return std::nullopt;
+    Pos->Offset += K->getZExtValue();
+    return Pos;
+  }
   if (const Expr *Op = SemaProfiles::addressOfOperand(E)) {
     const auto *ASE = dyn_cast<ArraySubscriptExpr>(Op->IgnoreParens());
     const Expr *Base = ASE ? ASE->getBase()->IgnoreParenImpCasts() : nullptr;
@@ -5336,7 +5421,8 @@ static std::optional<StoragePosition> storagePosition(const ASTContext &Ctx,
         Obj->getType()->isPointerType())
       return std::nullopt;
     StringRef Name = MD->getName();
-    if (Name == "begin" || Name == "cbegin" || Name == "data")
+    if (Name == "begin" || Name == "cbegin" || Name == "data" ||
+        (Name == "get" && SemaProfiles::isHandleType(Obj->getType())))
       return StoragePosition{Obj->IgnoreParenImpCasts()};
     if (Name == "end" || Name == "cend")
       return StoragePosition{Obj->IgnoreParenImpCasts(), 0, /*AtEnd=*/true};
@@ -5470,12 +5556,236 @@ static bool coversWholeExtent(const ASTContext &Ctx, const Expr *CallLike,
   return Last->Offset >= First->Offset && Last->Offset - First->Offset == *N;
 }
 
+/// A position in tracked storage (trackedPosition): the storage entity and
+/// the base-element index there.
+struct TrackedPosition {
+  unsigned Entity;
+  uint64_t Index;
+};
+
+/// The position the pointer or iterator argument \p Arg, bound as
+/// \p ParamTy, designates in tracked storage: the element its one leaf points
+/// to (TrackedStorage::resolveElementLeaf), the start of storage it names
+/// whole, or an offset from the start of what a marked handle refers to
+/// (storagePosition: s.begin(), s.begin() + K); none otherwise.
+static std::optional<TrackedPosition>
+trackedPosition(const TrackedStorage &Storage, const Expr *Arg,
+                QualType ParamTy) {
+  if (SemaProfiles::isHandleType(ParamTy.getNonReferenceType())) {
+    std::optional<StoragePosition> Pos = storagePosition(Storage.Ctx, Arg);
+    std::optional<unsigned> Idx =
+        Pos && !Pos->AtEnd ? Storage.markedHandleObject({Pos->Storage, {}})
+                           : std::nullopt;
+    QualType VT = SemaProfiles::rangeValueType(ParamTy);
+    std::optional<uint64_t> Span =
+        Idx && !VT.isNull() ? Storage.spanOf(VT) : std::nullopt;
+    if (!Span)
+      return std::nullopt;
+    return TrackedPosition{*Idx, Pos->Offset * *Span};
+  }
+  bool AsPointerValue;
+  const Expr *Operand =
+      ParamTy->isPointerType()
+          ? SemaProfiles::bindingSourceOperand(Arg, ParamTy, AsPointerValue)
+          : nullptr;
+  if (!Operand)
+    return std::nullopt;
+  std::optional<TrackedPosition> Result;
+  unsigned Leaves = 0;
+  SemaProfiles::forEachTargetLeaf(
+      Operand, [&](const SemaProfiles::ShapeLeaf &Leaf) {
+        ++Leaves;
+        TrackedStorage::Resolution R =
+            Storage.resolveFlowLeaf(Leaf, AsPointerValue);
+        std::optional<ElementPosition> P = elementPositionOf(R);
+        if (!P)
+          P = elementPositionOf(
+              Storage.resolveElementLeaf(Leaf, AsPointerValue));
+        if (P && P->Pos == EventPos::Interval)
+          Result = TrackedPosition{P->Entity, P->Lo};
+        else if (!P && R.Entity && !R.Subobject)
+          Result = TrackedPosition{*R.Entity, 0};
+      });
+  if (Leaves != 1)
+    return std::nullopt;
+  if (Result)
+    return Result;
+  // A constant offset from a position the walk does not continue through
+  // (&m[0][0] + 12) counts in the elements of its pointer's pointee.
+  const auto *BO = dyn_cast<BinaryOperator>(Arg->IgnoreParenImpCasts());
+  const Expr *Base = BO ? SemaProfiles::pointerArithmeticBase(BO) : nullptr;
+  if (!Base || BO->getOpcode() != BO_Add)
+    return std::nullopt;
+  std::optional<llvm::APSInt> K =
+      (Base == BO->getLHS() ? BO->getRHS() : BO->getLHS())
+          ->getIntegerConstantExpr(Storage.Ctx);
+  std::optional<TrackedPosition> From =
+      K && !K->isNegative() && K->getActiveBits() <= 16
+          ? trackedPosition(Storage, Base, Base->getType())
+          : std::nullopt;
+  QualType Pointee = Base->getType()->getPointeeType();
+  std::optional<uint64_t> Span = Storage.spanOf(Pointee);
+  if (!From || !Span ||
+      !Storage.Ctx.hasSameUnqualifiedType(
+          SemaProfiles::designationBaseElement(Pointee),
+          SemaProfiles::designationBaseElement(
+              Storage.Entities[From->Entity].Type)))
+    return std::nullopt;
+  From->Index += K->getZExtValue() * *Span;
+  return From;
+}
+
+/// The elements of tracked storage the range of the call-like \p CallLike of
+/// a callee with \p Roles that begins at \p Arg, bound to the row's role
+/// parameter \p P, covers (ProfilesFrameworkInternals.rst, "Flow-Tracked
+/// Storage (std::init)"): an Interval when its end, its count, or its
+/// source's length is a constant position of the same storage, ToEnd when
+/// its end is that storage's own end, OpenEnded otherwise -- in base
+/// elements of the storage entity its first position resolves to
+/// (trackedPosition), which counts in the range's value type. None for a
+/// range taken by reference, or one whose first position resolves to no
+/// tracked storage or counts in other units.
+static std::optional<ElementPosition>
+rangeElements(const TrackedStorage &Storage, const Expr *CallLike,
+              const SemaProfiles::CalleeLifecycleRoles &Roles,
+              const ParmVarDecl *P, const Expr *Arg) {
+  QualType PT = P->getType();
+  if (!Roles.KnownParam || P->getFunctionScopeIndex() != *Roles.KnownParam ||
+      Roles.roleOf(P) == SemaProfiles::KnownParamRole::None ||
+      PT->isReferenceType() ||
+      !(Roles.EndParam || Roles.CountParam || Roles.SourceParam))
+    return std::nullopt;
+  std::optional<TrackedPosition> Begin = trackedPosition(Storage, Arg, PT);
+  if (!Begin || Begin->Index >= (1u << 16))
+    return std::nullopt;
+  const ASTContext &Ctx = Storage.Ctx;
+  QualType VT = PT->isPointerType() ? PT->getPointeeType()
+                                    : SemaProfiles::rangeValueType(PT);
+  std::optional<uint64_t> Span =
+      VT.isNull() ? std::nullopt : Storage.spanOf(VT);
+  if (!Span ||
+      !Ctx.hasSameUnqualifiedType(SemaProfiles::designationBaseElement(VT),
+                                  SemaProfiles::designationBaseElement(
+                                      Storage.Entities[Begin->Entity].Type)))
+    return std::nullopt;
+  ElementPosition Open{Begin->Entity, EventPos::OpenEnded,
+                       (uint32_t)Begin->Index};
+  // The elements of Count values from the first position.
+  auto Counted = [&](uint64_t Count) {
+    uint64_t Hi = Begin->Index + Count * *Span;
+    if (Hi >= (1u << 16))
+      return Open;
+    return ElementPosition{Begin->Entity, EventPos::Interval,
+                           (uint32_t)Begin->Index, (uint32_t)Hi, true};
+  };
+  llvm::DenseMap<unsigned, std::pair<const ParmVarDecl *, const Expr *>> Args;
+  forEachArgumentBinding(
+      Ctx, CallLike,
+      [&](const ParmVarDecl *Q, QualType, const Expr *A, bool Variadic) {
+        if (Q && !Variadic)
+          Args[Q->getFunctionScopeIndex()] = {Q, A};
+      });
+  auto ArgAt = [&](unsigned I) -> std::pair<const ParmVarDecl *, const Expr *> {
+    auto It = Args.find(I);
+    return It == Args.end() ? std::pair<const ParmVarDecl *, const Expr *>()
+                            : It->second;
+  };
+  auto Constant = [&](const Expr *E) -> std::optional<uint64_t> {
+    std::optional<llvm::APSInt> K =
+        E ? E->IgnoreParenImpCasts()->getIntegerConstantExpr(Ctx)
+          : std::nullopt;
+    if (!K || K->isNegative() || K->getActiveBits() > 32)
+      return std::nullopt;
+    return K->getZExtValue();
+  };
+  // A copy stops at the end of its source, which the output range's end does
+  // not bound.
+  if (Roles.EndParam && Roles.SourceParam)
+    return Open;
+  if (Roles.EndParam) {
+    auto [EP, End] = ArgAt(*Roles.EndParam);
+    if (!End)
+      return Open;
+    std::optional<StoragePosition> BPos = storagePosition(Ctx, Arg),
+                                   EPos = storagePosition(Ctx, End);
+    if (BPos && EPos && !BPos->AtEnd && EPos->AtEnd &&
+        namesSameStorage(BPos->Storage, EPos->Storage))
+      return ElementPosition{Begin->Entity, EventPos::ToEnd,
+                             (uint32_t)Begin->Index};
+    std::optional<TrackedPosition> Last =
+        trackedPosition(Storage, End, EP->getType());
+    if (!Last || Last->Entity != Begin->Entity || Last->Index < Begin->Index ||
+        Last->Index >= (1u << 16))
+      return Open;
+    return ElementPosition{Begin->Entity, EventPos::Interval,
+                           (uint32_t)Begin->Index, (uint32_t)Last->Index, true};
+  }
+  if (Roles.CountParam) {
+    std::optional<uint64_t> K = Constant(ArgAt(*Roles.CountParam).second);
+    return K ? Counted(*K) : Open;
+  }
+  // A copy's source range: as itself, of constant extent, or its first
+  // iterator and its end, constant positions of the same storage.
+  auto [SP, Src] = ArgAt(*Roles.SourceParam);
+  if (!Src)
+    return Open;
+  QualType Elem;
+  if (SP->getType()->isReferenceType()) {
+    std::optional<uint64_t> N = SemaProfiles::elementCount(
+        Ctx, Src->getType().getNonReferenceType(), Elem);
+    return N ? Counted(*N) : Open;
+  }
+  const Expr *LastArg = ArgAt(*Roles.SourceParam + 1).second;
+  std::optional<StoragePosition> First = storagePosition(Ctx, Src),
+                                 Last = LastArg ? storagePosition(Ctx, LastArg)
+                                                : std::nullopt;
+  if (!First || !Last || First->AtEnd || Last->AtEnd ||
+      !namesSameStorage(First->Storage, Last->Storage) ||
+      Last->Offset < First->Offset)
+    return Open;
+  return Counted(Last->Offset - First->Offset);
+}
+
+/// How the call-like \p CallLike of an element-assigning row
+/// (CalleeLifecycleRoles::WholeExtent) credits the range of constant bounds
+/// that begins at \p Arg, bound to its role parameter \p P (rangeElements).
+enum class ElementsCredit {
+  /// Not by its bounds.
+  None,
+  /// Whole: the range is the whole extent of its storage.
+  Whole,
+  /// Its elements alone (DefAssignEvent::ElementsOnly), each of which has an
+  /// Element entity.
+  Elements
+};
+static ElementsCredit
+elementsCredit(const TrackedStorage &Storage, const Expr *CallLike,
+               const SemaProfiles::CalleeLifecycleRoles &Roles,
+               const ParmVarDecl *P, const Expr *Arg) {
+  std::optional<ElementPosition> E =
+      rangeElements(Storage, CallLike, Roles, P, Arg);
+  std::optional<unsigned> Idx = E && E->Pos == EventPos::Interval
+                                    ? Storage.elementStorage(E->Entity)
+                                    : std::nullopt;
+  if (!Idx)
+    return ElementsCredit::None;
+  if (E->Lo == 0 && Storage.extentOf(*Idx) == std::optional<uint64_t>(E->Hi))
+    return ElementsCredit::Whole;
+  if (E->Lo == E->Hi)
+    return ElementsCredit::None;
+  for (uint32_t I = E->Lo; I != E->Hi; ++I)
+    if (!Storage.elementEntity(*Idx, I))
+      return ElementsCredit::None;
+  return ElementsCredit::Elements;
+}
+
 /// True if the call-like \p CallLike of a callee with \p Roles initializes
 /// the storage bound to its parameter \p P: \p P is an initializing
 /// parameter, and an element-assigning row's
-/// (CalleeLifecycleRoles::WholeExtent) either covers its storage whole or
+/// (CalleeLifecycleRoles::WholeExtent) either covers its storage whole,
 /// begins at a marked pointer's referent, whose extent is unknown and which is
-/// credited as the std::uninitialized_* rows credit it.
+/// credited as the std::uninitialized_* rows credit it, or covers elements of
+/// constant bounds (elementsCredit).
 static bool
 creditsInitializingParam(const TrackedStorage &Storage, const Expr *CallLike,
                          const SemaProfiles::CalleeLifecycleRoles &Roles,
@@ -5485,7 +5795,9 @@ creditsInitializingParam(const TrackedStorage &Storage, const Expr *CallLike,
   if (!Roles.WholeExtent || !Roles.isInitializingParam(P))
     return true;
   return Storage.markedPointerObject({Arg->IgnoreImplicit(), {}}) ||
-         coversWholeExtent(Storage.Ctx, CallLike, Roles);
+         coversWholeExtent(Storage.Ctx, CallLike, Roles) ||
+         elementsCredit(Storage, CallLike, Roles, P, Arg) !=
+             ElementsCredit::None;
 }
 
 namespace {
@@ -5562,11 +5874,15 @@ public:
   /// credit \p Constructs: it constructs what it names whole -- each storage an
   /// argument naming several names -- and a subobject at the storage's start
   /// or at an offset (DefAssignEvent::Constructs). A whole credit of a range
-  /// carries what of it \p Range covers (DefAssignEvent::Range).
+  /// carries what of it \p Range covers (DefAssignEvent::Range), and the
+  /// elements \p RangeAt of the storage it covers (rangeElements); with
+  /// \p ElementsOnly it credits those elements alone.
   void appendFor(const Expr *Arg, QualType ParamTy, DefAssignEventKind Kind,
                  QualType Designated = QualType(), bool RawExempt = false,
                  bool SkipUninitMembers = false, bool Constructs = false,
-                 bool AsRange = false, RangeCredit Range = RangeCredit::None);
+                 bool AsRange = false, RangeCredit Range = RangeCredit::None,
+                 std::optional<ElementPosition> RangeAt = std::nullopt,
+                 bool ElementsOnly = false);
 
 private:
   Sema &S;
@@ -5744,7 +6060,9 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
                                 DefAssignEventKind Kind, QualType Designated,
                                 bool RawExempt, bool SkipUninitMembers,
                                 bool Constructs, bool AsRange,
-                                RangeCredit Range) {
+                                RangeCredit Range,
+                                std::optional<ElementPosition> RangeAt,
+                                bool ElementsOnly) {
   SmallVector<ArgLeaf, 2> Leaves;
   resolveArg(Arg, ParamTy, Leaves, Designated, RawExempt,
              SemaProfiles::FlowLeafUse::Plain, AsRange);
@@ -5767,7 +6085,30 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
       Ev.Range = Range;
     Events.push_back(Ev);
   };
+  // The event \p Ev of a range credit reaches the elements of its storage the
+  // range covers.
+  auto AtRange = [&](const ArgLeaf &L, DefAssignEvent &Ev) {
+    if (!RangeAt || L.R.Entity != RangeAt->Entity)
+      return false;
+    Ev.Pos = RangeAt->Pos;
+    Ev.Lo = RangeAt->Lo;
+    Ev.Hi = RangeAt->Hi;
+    Ev.Range = Range;
+    return true;
+  };
   for (const ArgLeaf &L : Leaves) {
+    // A credit of the elements alone reaches no storage.
+    if (ElementsOnly) {
+      DefAssignEvent Ev{Kind, L.R.Entity.value_or(0), At};
+      Ev.Designated = Designated;
+      Ev.RawExempt = RawExempt;
+      Ev.ElementsOnly = true;
+      if (Kind == DefAssignEventKind::Write && AtRange(L, Ev)) {
+        Ev.Range = RangeCredit::None;
+        Events.push_back(Ev);
+      }
+      continue;
+    }
     // A construction at a constant index constructs the elements it names;
     // its storage takes the leaf's own event below.
     if (Kind == DefAssignEventKind::Write && Constructs &&
@@ -5783,8 +6124,11 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
       Ev.ElementsOnly = true;
       Events.push_back(Ev);
     }
-    if (L.R.Entity && !L.R.Subobject)
+    if (L.R.Entity && !L.R.Subobject) {
       Push(*L.R.Entity);
+      if (Kind == DefAssignEventKind::Write && Range == RangeCredit::Part)
+        AtRange(L, Events.back());
+    }
     // A credit of part of the storage may have initialized it, so it is no
     // longer uninitialized on every path; a read still needs every part.
     if (L.R.Entity && L.R.Subobject && Kind == DefAssignEventKind::Write) {
@@ -5792,9 +6136,16 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
       if (Constructs)
         Ev.Constructs =
             L.R.AtStart ? ConstructExtent::Start : ConstructExtent::Offset;
-      // It reaches the elements the leaf names whole, and of a member of one
-      // the analysis knows not which.
-      if (L.ElementAt && L.ElementAt->Entity == *L.R.Entity) {
+      // A range from a position in the storage reaches the elements it
+      // covers -- all of the storage with a constant extent
+      // (applyDefAssignEvents) -- and a credit at a position the elements
+      // the leaf names whole, and of a member of one the analysis knows not
+      // which.
+      if (Range != RangeCredit::None && AtRange(L, Ev)) {
+        Ev.Designated = Designated;
+        Ev.RawExempt = RawExempt;
+        Ev.SkipUninitMembers = SkipUninitMembers;
+      } else if (L.ElementAt && L.ElementAt->Entity == *L.R.Entity) {
         Ev.Pos = L.ElementAt->Exact ? L.ElementAt->Pos : EventPos::Variable;
         Ev.Lo = L.ElementAt->Lo;
         Ev.Hi = L.ElementAt->Hi;
@@ -6075,6 +6426,17 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
                        (Roles.EndParam || Roles.CountParam ||
                         Roles.SourceParam || PT->isReferenceType()));
       RangeCredit Range = RangeArg ? RangeCredit::Part : RangeCredit::None;
+      // An element-assigning row's range of constant bounds credits its
+      // storage whole, or else its elements alone.
+      bool ElementsOnly = false;
+      if (Roles.WholeExtent && Roles.isInitializingParam(P) &&
+          !Storage.markedPointerObject({Arg->IgnoreImplicit(), {}}) &&
+          !coversWholeExtent(S.Context, CallLike, Roles)) {
+        ElementsCredit EC = elementsCredit(Storage, CallLike, Roles, P, Arg);
+        if (EC == ElementsCredit::Whole)
+          Range = RangeCredit::Whole;
+        ElementsOnly = EC == ElementsCredit::Elements;
+      }
       if ((PT->isReferenceType() && !Roles.SourceParam &&
            (TakesRange(P) || PT.getNonReferenceType()->isArrayType()) &&
            namesRangeDirectly(Arg)) ||
@@ -6088,10 +6450,11 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
         Range = RangeCredit::Whole;
       // A byte writer's credit takes storage in any state and constructs
       // nothing.
-      Args.appendFor(Arg, PT, DefAssignEventKind::Write, Designated, RawExempt,
-                     SkipUninitMembers,
-                     /*Constructs=*/!Roles.isInitializingParam(P),
-                     TakesRange(P), Range);
+      Args.appendFor(
+          Arg, PT, DefAssignEventKind::Write, Designated, RawExempt,
+          SkipUninitMembers,
+          /*Constructs=*/!Roles.isInitializingParam(P), TakesRange(P), Range,
+          rangeElements(Storage, CallLike, Roles, P, Arg), ElementsOnly);
     });
 }
 
@@ -7594,11 +7957,21 @@ static void extractStdInitEvents(
                       /*Consume=*/Parm && Roles.isInitializingParam(Parm) &&
                           creditsInitializingParam(Storage, CallLike, Roles,
                                                    Parm, Arg));
+                  // A range construction's leaf covers the elements of
+                  // constant bounds the range does.
+                  std::optional<ElementPosition> Covers =
+                      Parm && Roles.isMarkedParam(Parm)
+                          ? rangeElements(Storage, CallLike, Roles, Parm, Arg)
+                          : std::nullopt;
                   for (BindingSite &Site : llvm::drop_begin(Sites, First)) {
                     Site.AssertUninit =
                         Parm && Roles.roleOf(Parm) ==
                                     SemaProfiles::KnownParamRole::AssertUninit;
                     Site.Constructs = Parm && Roles.initializesParam(Parm);
+                    if (Covers && Covers->Pos == EventPos::Interval)
+                      for (BindingLeaf &L : Site.Leaves)
+                        if (L.Entity == Covers->Entity)
+                          L.Covers = {Covers->Lo, Covers->Hi};
                   }
                 }
               });
@@ -8649,13 +9022,19 @@ struct LifecycleNames {
 /// element, pointer assignment, handle reseat, or byte copy -- used as a
 /// pointer value or a glvalue, and, with InRange, a glvalue range naming its
 /// elements (SemaProfiles::isFlowTrackedRangeLeaf). With \p Credits, also on
-/// each argument bound to a parameter the call initializes.
-static void
-forEachLifecycleLeaf(Sema &S, const Decl *D,
-                     llvm::function_ref<void(const SemaProfiles::ShapeLeaf &,
-                                             bool AsPointerValue, bool InRange)>
-                         Check,
-                     bool Credits = false) {
+/// each argument bound to a parameter the call initializes. \p OnRange, if
+/// given, is called on each such argument bound to a known row's role
+/// parameter whose range has an end, a count, or a source.
+static void forEachLifecycleLeaf(
+    Sema &S, const Decl *D,
+    llvm::function_ref<void(const SemaProfiles::ShapeLeaf &,
+                            bool AsPointerValue, bool InRange)>
+        Check,
+    bool Credits = false,
+    llvm::function_ref<void(const Expr *CallLike,
+                            const SemaProfiles::CalleeLifecycleRoles &,
+                            const ParmVarDecl *, const Expr *Arg)>
+        OnRange = nullptr) {
   using HandleLeaf = SemaProfiles::HandleLeaf;
   // Check the leaves the handle walk reaches from \p Src: a Range-mode leaf
   // when taken by reference (\p ByReference; an object rather than a range
@@ -8715,12 +9094,17 @@ forEachLifecycleLeaf(Sema &S, const Decl *D,
     forEachArgumentBinding(
         S.Context, CallLike,
         [&](const ParmVarDecl *P, QualType PT, const Expr *Arg, bool Variadic) {
-          if (P && !Variadic &&
-              (Roles.isMarkedParam(P) || Roles.destroysParam(P) ||
-               (Credits &&
-                (Roles.initializesParam(P) || Roles.isInitializingParam(P)))))
-            Leaves(Arg, PT,
-                   Roles.roleOf(P) != SemaProfiles::KnownParamRole::None);
+          if (!P || Variadic ||
+              !(Roles.isMarkedParam(P) || Roles.destroysParam(P) ||
+                (Credits &&
+                 (Roles.initializesParam(P) || Roles.isInitializingParam(P)))))
+            return;
+          Leaves(Arg, PT,
+                 Roles.roleOf(P) != SemaProfiles::KnownParamRole::None);
+          if (OnRange && Roles.KnownParam &&
+              P->getFunctionScopeIndex() == *Roles.KnownParam &&
+              (Roles.EndParam || Roles.CountParam || Roles.SourceParam))
+            OnRange(CallLike, Roles, P, Arg);
         });
   };
   // The elements of an aggregate initializer of type \p T bound to marked
@@ -8865,36 +9249,13 @@ static constexpr unsigned MaxElementsPerBody = 256;
 /// whole, the referent of a marked pointer, reference, handle, or pointer
 /// member, an obligated parameter's referent, or a construction alias's --
 /// that a lifecycle leaf (forEachLifecycleLeaf, credits included) names at a
-/// constant index, resolved statically to the leaf's own storage: every
+/// constant index, or a range of constant bounds covers (rangeElements),
+/// resolved statically to the leaf's own storage (elementStorage): every
 /// element of storage of known extent up to MaxElementsPerStorage (dense),
 /// else the constant indices any leaf of the body names there, smallest
 /// first (sparse); at most MaxElementsPerBody, in harvest order.
 static void collectElementDesignations(Sema &S, const Decl *D,
                                        TrackedStorage &Storage) {
-  // The storage a leaf through an obligated parameter reaches at entry.
-  auto StorageOf = [&](unsigned Idx) -> std::optional<unsigned> {
-    for (const TrackedStorage::EntryTarget &T : Storage.EntryTargets)
-      if (T.Pointee == Idx)
-        return T.Referent;
-    const TrackedEntity &E = Storage.Entities[Idx];
-    switch (E.K) {
-    case TrackedEntity::Kind::CurrentObjectMember:
-      if (!E.Whole)
-        return std::nullopt;
-      [[fallthrough]];
-    case TrackedEntity::Kind::WholeLocal:
-      if (E.Lifecycle)
-        return std::nullopt;
-      [[fallthrough]];
-    case TrackedEntity::Kind::Pointee:
-    case TrackedEntity::Kind::MemberPointee:
-    case TrackedEntity::Kind::ParamReferent:
-    case TrackedEntity::Kind::ConstructAlias:
-      return Idx;
-    default:
-      return std::nullopt;
-    }
-  };
   // The constant indices named of each storage entity; past the gate, of
   // single elements alone (a row a subscript steps through names none).
   llvm::MapVector<unsigned, SmallVector<uint32_t, 4>> Named;
@@ -8902,7 +9263,7 @@ static void collectElementDesignations(Sema &S, const Decl *D,
     std::optional<ElementPosition> P = elementPositionOf(R);
     if (!P || P->Pos != EventPos::Interval || (!Gate && P->Hi - P->Lo != 1))
       return;
-    std::optional<unsigned> Idx = StorageOf(P->Entity);
+    std::optional<unsigned> Idx = Storage.elementStorage(P->Entity);
     if (!Idx)
       return;
     auto It = Gate ? Named.try_emplace(*Idx).first : Named.find(*Idx);
@@ -8919,7 +9280,25 @@ static void collectElementDesignations(Sema &S, const Decl *D,
           Note(Storage.resolveElementLeaf(Leaf, AsPointerValue),
                /*Gate=*/true);
       },
-      /*Credits=*/true);
+      /*Credits=*/true,
+      // A range with constant bounds, or ending at its storage's end, names
+      // its storage, and a short one its indices.
+      [&](const Expr *CallLike, const SemaProfiles::CalleeLifecycleRoles &Roles,
+          const ParmVarDecl *P, const Expr *Arg) {
+        std::optional<ElementPosition> E =
+            rangeElements(Storage, CallLike, Roles, P, Arg);
+        std::optional<unsigned> Idx =
+            E && (E->Pos == EventPos::Interval || E->Pos == EventPos::ToEnd)
+                ? Storage.elementStorage(E->Entity)
+                : std::nullopt;
+        if (!Idx)
+          return;
+        SmallVector<uint32_t, 4> &Indices = Named[*Idx];
+        if (E->Pos == EventPos::Interval &&
+            E->Hi - E->Lo <= MaxElementsPerStorage)
+          for (uint32_t I = E->Lo; I != E->Hi; ++I)
+            Indices.push_back(I);
+      });
   if (Named.empty())
     return;
   // Sparse storage also gets the indices the body reads or binds.

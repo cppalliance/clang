@@ -1011,7 +1011,11 @@ a proven whole extent (``CalleeLifecycleRoles::WholeExtent``,
 ``coversWholeExtent`` in AnalysisBasedWarnings.cpp): the range passed as
 itself, an end iterator at the same storage's end, or a count
 (``CountParam``) or a copy's source length (``SourceParam``) equal to the
-element count, never a range starting at an element's address.  A marked
+element count -- or a range of constant bounds that is the storage's whole
+extent from its start, also from an element's address -- and over a range of
+constant bounds that is not, the elements it covers alone, when each has an
+element entity (``elementsCredit``; see `Flow-Tracked Storage
+(std::init)`_).  A marked
 pointer's referent, whose extent is unknown, is credited as the
 ``std::uninitialized_*`` rows credit it.  The role argument is otherwise an
 ordinary unmarked binding: the parse-time funnel judges or defers it like any
@@ -1655,7 +1659,22 @@ possibly every element from the first it names.  An event through a pointer
 reaches the elements of the storage it refers to there (``referent``): one
 that storage has no element for reaches the storage only.  A construction at
 a constant index adds an event that reaches the elements it names alone
-(``DefAssignEvent::ElementsOnly``) beside its storage's own.  A read or an
+(``DefAssignEvent::ElementsOnly``) beside its storage's own.  A known row's
+range (``rangeElements``) reaches an *interval* of elements when its end,
+count, or source length is a constant position of the storage its first
+position names -- counted in the range's value type, and through a marked
+handle from ``s.begin() + K`` -- every element from the first when its end is
+that storage's own end, and possibly every element from the first otherwise.
+A credit of an interval writes, and a construction constructs, the elements
+it covers; the storage's own event is unchanged, but an interval from the
+start to an owned array's extent (``&a[0], &a[0] + 4``) writes it whole.
+Such a range names its storage for the pre-pass, and an interval of at most
+16 elements its indices.  An element-assigning row over a shorter interval
+whose every element has an element entity credits those elements alone.  A
+construction over an interval whose every element has an element entity
+(``BindingLeaf::Covers``) is judged by those elements alone, rejected when
+one is initialized or may be constructed, so fills of disjoint parts of an
+array are accepted in either order.  A read or an
 unmarked binding of elements at a constant index is initialized where each is
 initialized on every path and the storage has no pending member
 (``leafState``), and otherwise judged as without them: below an owned array
@@ -1790,29 +1809,36 @@ Deliberate Strictnesses
   recognized); libstdc++ before C++20 declares ``allocate`` in an internal
   base, unrecognized; the remedies are a ``[[ref_to_uninit]]``-returning
   wrapper or suppression.
-- The ``std::uninitialized_*`` credit reaches only what the whole-storage
-  write reaches: an element-form range (``&arr[0]``, P4222R2 §1.3) or an
-  offset class-type iterator (``s.begin() + 1``, ``std::next(s.begin())``,
-  a ``std::array``'s ``rbegin``) earns nothing, though a later construction
-  of the whole storage is rejected, and a marked pointer's further elements
-  (``p[1]``) are never credited.
-  ``std::fill`` and its kin assign rather than initialize where the value
-  type is not scalar or the call does not provably cover the whole storage
-  (``std::fill(a, a + 2, 0)``): into a still-uninitialized ``[[uninit]]``
-  array such a call is rejected like any unmarked binding
+- A ``std::uninitialized_*`` credit whose end, count, or source length is
+  not a constant position of its storage, or which begins at an iterator at
+  no constant offset (``std::next(s.begin())``, a ``std::array``'s
+  ``rbegin``), reaches only what the whole-storage write reaches: from an
+  element (``&arr[0]``, ``p + 1``) it earns the elements nothing, though a
+  later construction of the whole storage is rejected; so does an interval
+  past the element caps.  ``std::fill`` and its kin assign rather than
+  initialize where the value type is not scalar or the call's bounds are not
+  constant (``std::fill(a, a + n, 0)``): into a still-uninitialized
+  ``[[uninit]]`` array such a call is rejected like any unmarked binding
   (``std::uninitialized_fill`` and ``memset`` initialize).
+- A marked pointer bound to a decayed ``[[uninit]]`` array
+  (``int *p [[ref_to_uninit]] = a;``) refers to an anonymous referent of its
+  own, as the array names one element there (P4222R2 §5.4): a credit through
+  it initializes that referent, not the array, so ``a[2]`` is rejected after
+  ``std::uninitialized_fill(p, p + 4, v)``; the remedy is a credit naming the
+  array.
 - A marked pointer's elements at a variable index are judged by their form:
   ``p[i]`` is rejected even after ``std::uninitialized_fill_n(p, n, v)``, as
   the pointer's extent is unknown -- ``*p``, ``std::now_init(p)``, or an
   unmarked copy of the pointer reads it; only an element constructed at a
   constant index (``p[2]`` after ``std::construct_at(p + 2, v)``) reads
   initialized.  An element through a marked handle (``s[i]``, ``s.front()``)
-  is read initialized only after a construction of it at a constant index or a
-  credit the analysis proves covers the whole range: after a fill of a prefix
-  (``std::uninitialized_fill(s.begin(), s.begin() + 1, v)``), or of a count
-  that is not ``s.size()``, a read of ``s[0]`` is rejected, and an element
-  store or ``std::construct_at(&s[i])`` initializes nothing, so a fill of the
-  whole range is the way to initialize it.
+  is read initialized only after a construction of it at a constant index, a
+  credit of constant bounds that covers it, or a credit the analysis proves
+  covers the whole range: after a fill of a count that is not a constant or
+  ``s.size()`` (``std::uninitialized_fill_n(s.begin(), n, v)``), a read of
+  ``s[0]`` is rejected, and an element store or ``std::construct_at(&s[i])``
+  initializes nothing, so a fill of the whole range is the way to initialize
+  it.
 - An element with no element entity is judged as the storage without
   elements is: one past the caps (an array of more than 16 elements past the
   16 smallest constant indices the body names, a body past 256 elements), and

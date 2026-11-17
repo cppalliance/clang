@@ -839,8 +839,7 @@ int element_over_array() {
   return s[0];
 }
 
-// An element read before the fill, after a fill on one path, or after a
-// fill of a prefix is rejected
+// An element read before the fill, or after a fill on one path, is rejected
 int element_before_fill(std::span<int> s [[ref_to_uninit]]) {
   return s[0]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
 }
@@ -849,9 +848,12 @@ int element_one_path(std::span<int> s [[ref_to_uninit]], bool c) {
     std::ranges::uninitialized_fill(s, 0);
   return s[0]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
 }
+
+// An element of a prefix of constant bounds reads initialized after its fill;
+// one past it does not
 int element_after_prefix(std::span<int> s [[ref_to_uninit]]) {
   std::uninitialized_fill(s.begin(), s.begin() + 1, 0);
-  return s[0]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
+  return s[0] + s[1]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
 }
 
 // A destroyed element leaves the range no longer initialized whole
@@ -899,10 +901,11 @@ int element_member_pending(std::span<Pending> s [[ref_to_uninit]]) {
   return s[0].x; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
 }
 
-// A marked pointer's extent is unknown: its elements stay judged by form
+// A marked pointer's extent is unknown: an element a fill of constant bounds
+// covers reads initialized, one past it is judged by form
 int pointer_element(int *p [[ref_to_uninit]]) {
   std::uninitialized_fill(p, p + 4, 0);
-  return p[1]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
+  return p[1] + p[4]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
 }
 
 // A prefix of a marked handle starts at its referent, so a read through it

@@ -2276,30 +2276,37 @@ int marked_pointer(int *p [[ref_to_uninit]], int n) { std::fill(p, p + n, 0); re
 int fill_twice() { int a [[uninit]] [4]; std::fill(a, a + 4, 0); std::fill(a, a + 4, 1); return a[3]; }
 void fill_initialized() { int a[4] = {}; std::fill(a, a + 4, 1); }
 
-// An extent that is not provably whole initializes nothing
+// A range of constant bounds initializes the elements it covers, all of
+// them from an element's address; an element past it stays uninitialized
 int fill_prefix() {
   int a [[uninit]] [4];
-  std::fill(a, a + 2, 0); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
-  return a[3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
+  std::fill(a, a + 2, 0);
+  return a[1] + a[3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
 }
-void fill_n_short() {
+int fill_n_short() {
   int a [[uninit]] [4];
-  std::fill_n(a, 3, 0); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
+  std::fill_n(a, 3, 0);
+  return a[2];
 }
-void fill_from_element() {
+int fill_from_element(int i) {
   int a [[uninit]] [4];
-  std::fill(&a[0], &a[4], 0); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
+  std::fill(&a[0], &a[4], 0);
+  return a[i];
 }
+int copy_short(const int *s) {
+  int a [[uninit]] [4];
+  std::copy(s, s + 3, a);
+  return a[2];
+}
+int span_prefix(std::span<int> s [[ref_to_uninit]]) {
+  std::fill(s.begin(), s.begin() + 1, 0);
+  return s.begin()[0] + s.begin()[1]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
+}
+
+// A range whose end is in other storage initializes nothing
 void fill_other_end(int (&b)[4]) {
   int a [[uninit]] [4];
   std::fill(a, b + 4, 0); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
-}
-void copy_short(const int *s) {
-  int a [[uninit]] [4];
-  std::copy(s, s + 3, a); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
-}
-void span_prefix(std::span<int> s [[ref_to_uninit]]) {
-  std::fill(s.begin(), s.begin() + 1, 0); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
 }
 
 // A class value type is assigned by its own operator

@@ -1064,6 +1064,12 @@ execution-policy overload, so the range must refer to uninitialized memory -- an
 initialized range is rejected, like the paper's
 ``uninitialized_fill(a1, 10)`` -- and is initialized whole by the call, while
 the source range of the copy and move forms is an ordinary unmarked parameter.
+A range whose end, count, or source length is a constant position of the
+storage its first iterator points into (``a + 2, a + 4``; ``p`` and ``4``;
+``&m[0][0], &m[0][0] + 12``) also initializes each element it covers (§4.6):
+``a[3]`` and ``p[2]`` read initialized after such a call, a call over other
+elements of the same array constructs none twice, and one over the whole
+extent from an element's address initializes the array whole.
 The end iterator of the output range (``uninitialized_fill``,
 ``uninitialized_value_construct``, and ``uninitialized_default_construct``)
 bounds the range: it is accepted in any state, marked or not, and the call
@@ -1088,8 +1094,9 @@ family also takes a class-type iterator, a handle (see
 memory, so ``std::uninitialized_fill(v.begin(), v.end(), x)`` on an
 initialized ``std::vector`` is rejected, and the call initializes the storage
 the iterator refers to when the analysis tracks it whole
-(``std::span<int>(arr).begin()``), but not through an offset iterator
-(``s.begin() + 1``); the value type is the iterator's or range's
+(``std::span<int>(arr).begin()``), and through an iterator at a constant
+offset (``s.begin() + 1``) the elements a constant end or count covers; the
+value type is the iterator's or range's
 ``element_type`` or ``value_type``, else what its ``operator*`` returns, else
 (``std::ranges::subrange``) its iterator's.  The
 ``std::ranges`` objects of the same names -- ``ranges::construct_at``,
@@ -1338,11 +1345,14 @@ or a source length equal to its element count (a constant,
 ``begin()`` and ``end()`` or ``size()``.  Like ``memset``, such a call accepts
 the range in any state and constructs nothing, so filling twice is no double
 initialization.  Through a marked pointer, whose extent is unknown, the call
-initializes the referent as ``std::uninitialized_fill`` does.  A call that
-does not provably cover the whole storage -- ``std::fill(a, a + 2, 0)``, or
-one starting at an element's address ``&a[0]`` -- and a call over a class
-value type, which assigns through the class's operator, bind the range as an
-ordinary unmarked argument, rejected while the storage is uninitialized.
+initializes the referent as ``std::uninitialized_fill`` does.  A call over a
+range of constant bounds initializes the storage whole when the range is its
+whole extent from an element's address (``std::fill(&a[0], &a[4], 0)``), and
+otherwise the elements it covers (``std::fill(a, a + 2, 0)`` initializes
+``a[0]`` and ``a[1]``, §4.6).  A call over a range whose bounds are not
+constant, and a call over a class value type, which assigns through the
+class's operator, bind the range as an ordinary unmarked argument, rejected
+while the storage is uninitialized.
 
 ``va_start`` and ``va_copy`` are recognized the same way: their ``va_list``
 destination accepts storage in any state and is initialized by the call, so
