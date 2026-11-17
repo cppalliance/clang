@@ -623,7 +623,9 @@ public:
   /// \c r[i]) is tracked, judged against a credit of the whole range, and an
   /// element at a constant index (FlowLeafShape::ElementIndex) of what a
   /// marked pointer or pointer member refers to (\c p[2], \c elem[1]), judged
-  /// by that element's own state.
+  /// by that element's own state. For a MarkedTarget, an element at a constant
+  /// index of what a marked pointer, pointer member, handle, or reference
+  /// refers to (\c p + 2, \c &s[1]) is tracked the same way.
   enum class FlowLeafUse {
     Plain,
     MarkedTarget,

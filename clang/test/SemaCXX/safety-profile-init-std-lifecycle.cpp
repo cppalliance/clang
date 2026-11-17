@@ -1227,11 +1227,11 @@ void construct_elements() {
   std::construct_at(&arr[1]);
 }
 
-// A second construction of an element past the first is accepted: elements are not tracked
+// A second construction of an element is a double construction
 void construct_element_twice() {
   [[uninit]] ScopedDtor arr[2];
   std::construct_at(&arr[1]);
-  std::construct_at(&arr[1]);
+  std::construct_at(&arr[1]); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
 }
 
 // Constructing the first element after destroying it is accepted

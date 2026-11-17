@@ -258,6 +258,56 @@ int k_ctor_some_path(bool c) {
   return a[2]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
 }
 
+// R3:572, R3:1093: an element is constructed once
+void k_ctor_twice() {
+  int a [[uninit]] [4];
+  std::construct_at(&a[1], 1);
+  std::construct_at(&a[2], 1);
+  std::construct_at(&a[1], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:409, R3:410: an unmarked binding of an element is judged by that element
+void unmarked_bind_elem() {
+  int a [[uninit]] [4];
+  std::construct_at(&a[1], 1);
+  sink(&a[1]);
+  sink(&a[2]); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+}
+
+// R3:1092, R3:409: a whole use of an array of which some element is
+// uninitialized
+void k_ctor_some_then_whole() {
+  int a [[uninit]] [2];
+  std::construct_at(&a[0], 1);
+  sink(a); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+}
+
+// R3:409: a marked binding of an element past a constant prefix credit
+void prefix_bind_tail() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 2, 0);
+  int *q [[ref_to_uninit]] = a + 2;
+  int *r [[ref_to_uninit]] = a + 1; // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  (void)q;
+  (void)r;
+}
+
+// R3:352: a read past a constant prefix credit
+int prefix_read_tail() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 2, 0);
+  return a[1] + a[3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:158: a fill of a count the analysis does not see initializes the array
+// from its start, every element as the array
+int fill_n_elems(int n) {
+  D a [[uninit]] [4];
+  std::uninitialized_fill_n(a, n, D{1});
+  std::destroy_at(&a[3]);
+  return a[1].v + a[3].v; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
 // R3:572: a destroyed element is uninitialized again
 int k_destroy_read() {
   D a [[uninit]] [2];
@@ -373,6 +423,17 @@ struct M2 {
   }
 };
 
+// R3:572, R3:1093: an element of a member array is constructed once
+struct M3 {
+  int buf [[uninit]] [4];
+  M3() {
+    std::construct_at(&buf[0], 1);
+    std::construct_at(&buf[2], 1);
+    std::construct_at(&buf[0], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+    std::construct_at(&buf[2], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  }
+};
+
 // R3:587: an element of a marked pointer member's referent
 struct Buffer {
   int *elem [[ref_to_uninit]];
@@ -383,6 +444,11 @@ struct Buffer {
   int read_other() {
     std::construct_at(elem + 1, 1);
     return elem[2]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+  }
+  // R3:572, R3:1093: and constructed once
+  void ctor_twice() {
+    std::construct_at(elem + 1, 1);
+    std::construct_at(&elem[1], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
   }
 };
 
@@ -437,6 +503,43 @@ void bind_elem(int *p [[ref_to_uninit]]) {
 int fill_n_last(int *p [[ref_to_uninit]], int n) {
   std::uninitialized_fill_n(p, n, 0);
   return p[n - 1]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:482, R3:699: after fill_n(p, n), p[0] is the object *p names; an element
+// past it is not initialized but where constructed
+int fill_n_start(int *p [[ref_to_uninit]], int n) {
+  std::uninitialized_fill_n(p, n, 0);
+  std::construct_at(p + 3, 1);
+  return p[0] + p[3] + p[2]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:572, R3:1093: an element of a marked pointer's referent is constructed
+// once, element 0 included
+void k_ctor_twice(int *p [[ref_to_uninit]]) {
+  std::construct_at(p + 1, 1);
+  std::construct_at(p + 1, 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void start_ctor_twice(int *p [[ref_to_uninit]]) {
+  std::construct_at(p, 1);
+  std::construct_at(&p[0], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:410: a marked binding of a constructed element
+void bind_constructed(int *p [[ref_to_uninit]]) {
+  std::construct_at(p + 2, 1);
+  int *q [[ref_to_uninit]] = p + 2; // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  int *r [[ref_to_uninit]] = p + 3;
+  (void)q;
+  (void)r;
+}
+
+// R3:682: a construction at a variable offset may have written any element
+// and constructs none the analysis follows: an unmarked binding of the
+// referent, and a construction at a constant offset after it, are accepted
+void var_ctor(int *p [[ref_to_uninit]], int i) {
+  std::construct_at(p + i, 1);
+  sink(p);
+  std::construct_at(p + 2, 1);
 }
 
 // R3:587: a marked reference to an array
@@ -543,6 +646,27 @@ int fill_destroy_read_same(std::span<D> s [[ref_to_uninit]]) {
   return s[1].v; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
 }
 
+// R3:572, R3:1093: an element of a span is constructed once
+void k_ctor_twice(std::span<int> s [[ref_to_uninit]]) {
+  std::construct_at(&s[1], 1);
+  std::construct_at(&s[1], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:572, R3:1093: an element of a span filled whole holds an object
+void fill_then_k_ctor(std::span<int> s [[ref_to_uninit]]) {
+  std::ranges::uninitialized_fill(s, 0);
+  std::construct_at(&s[0], 1); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:572: an element a range destroy to the span's end ended may be
+// constructed again; one before it still holds its object
+void offset_destroy_reconstruct(std::span<D> s [[ref_to_uninit]]) {
+  std::ranges::uninitialized_fill(s, D{1});
+  std::destroy(s.begin() + 1, s.end());
+  std::construct_at(&s[3], D{2});
+  std::construct_at(&s[0], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
 //--- multidim.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
 [[profiles::enforce(std::init)]];
@@ -575,6 +699,20 @@ int sparse() {
   int m [[uninit]] [64][64];
   std::construct_at(&m[10][20], 5);
   return m[10][20];
+}
+
+// R3:572, R3:1093: an element of a 2-D array is constructed once, in a
+// large array too
+void k_ctor_twice() {
+  int m [[uninit]] [3][4];
+  std::construct_at(&m[1][2], 5);
+  std::construct_at(&m[1][2], 6); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void sparse_ctor_twice() {
+  int m [[uninit]] [64][64];
+  std::construct_at(&m[10][20], 5);
+  std::construct_at(&m[10][21], 5);
+  std::construct_at(&m[10][20], 6); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
 // R3:198-203: a range-for whose body is a range-for storing each element of its
@@ -1039,14 +1177,47 @@ int span_data_destroy_read(std::span<D> s [[ref_to_uninit]], int i) {
   return s[0].v + s[i].v; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
 }
 
-// R3:591: a construction at a variable index may have constructed the
-// destroyed element again
+// R3:591: a construction at a variable index into an array that holds
+// objects; a construction of the destroyed element after it is not judged
+// against it
 void destroy_then_var_ctor(int i) {
   D a [[uninit]] [3];
   std::uninitialized_fill(a, a + 3, D{1});
   std::destroy_at(&a[1]);
   std::construct_at(&a[i], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
-  std::construct_at(&a[1], D{3}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  std::construct_at(&a[1], D{3});
+}
+
+// R3:572: a read of an element after its destroy
+int read_after_elem_destroy() {
+  D a [[uninit]] [2];
+  std::uninitialized_fill(a, a + 2, D{1});
+  std::destroy_at(&a[1]);
+  int r = a[1].v; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+  std::construct_at(&a[1], D{2});
+  return r + a[0].v;
+}
+
+// R3:608's reason, R3:591's: after a destroy at a variable index, a destroy
+// and a construction at a constant index are not judged against it
+void var_then_k_destroy(int i) {
+  D a [[uninit]] [3];
+  std::uninitialized_fill(a, a + 3, D{1});
+  std::destroy_at(&a[i]);
+  std::destroy_at(&a[1]);
+  std::construct_at(&a[i], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  std::construct_at(&a[1], D{2});
+}
+
+// R3:572: the elements a range destroy to the array's end ended may be
+// constructed again; one before it still holds its object
+void to_end_destroy_reconstruct() {
+  D a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 4, D{1});
+  std::destroy(a + 2, std::end(a));
+  std::construct_at(&a[3], D{2});
+  std::construct_at(&a[2], D{2});
+  std::construct_at(&a[1], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
 //--- std-array.cpp
@@ -1120,6 +1291,18 @@ int through_pointer(std::array<int, 4> *pa [[ref_to_uninit]]) {
 int through_reference(std::array<int, 4> &r [[ref_to_uninit]]) {
   std::construct_at(&r[1], 1);
   return r[1] + r[2]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:572, R3:1093: an element of a std::array is constructed once, also
+// through a marked reference
+void k_ctor_twice() {
+  std::array<int, 4> a [[uninit]];
+  std::construct_at(a.data() + 1, 1);
+  std::construct_at(&a[1], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void ref_ctor_twice(std::array<int, 4> &r [[ref_to_uninit]]) {
+  std::construct_at(&r[1], 1);
+  std::construct_at(&r[1], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
 // R3:1033: a default member initializer reads the element before any

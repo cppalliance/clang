@@ -3118,11 +3118,11 @@ void test_now_init_array_decay_reverse() {
   now_init_fill(arr);
   now_init_fill(arr); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
 }
-// An element credit initializes that element, so an unmarked binding of the array and a read of the element are accepted, and a read of another is not
+// An element credit initializes that element alone: a read of it is accepted, and an unmarked binding of the array or a read of another element is not
 void test_now_init_array_element_no_credit() {
   [[uninit]] int arr[8];
   now_init_fill(&arr[0]);
-  ni_sink(arr); // OK
+  ni_sink(arr); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
   int v = arr[0];
   int w = arr[1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
   (void)v; (void)w;

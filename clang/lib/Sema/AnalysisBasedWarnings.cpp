@@ -3559,9 +3559,11 @@ struct BindingLeaf {
   /// other than its start object (TrackedStorage::Resolution::PointerElement):
   /// of its form's State unless its elements are initialized.
   bool PointerElement = false;
-  /// A read's or unmarked binding's leaf naming elements at a constant index
-  /// (TrackedStorage::Resolution::ElementIndex): initialized where each of the
-  /// ElementSpan elements from ElementIndex is (leafState).
+  /// A read's or binding's leaf naming elements at a constant index
+  /// (TrackedStorage::Resolution::ElementIndex): where each of the ElementSpan
+  /// elements from ElementIndex has an Element entity, judged by their state
+  /// -- through a marker, where they are initialized (leafState) -- and, for a
+  /// marked target, by their construction (judgeBindingSite).
   std::optional<uint32_t> ElementIndex;
   uint32_t ElementSpan = 1;
   /// A marked target's leaf a construction names elements of: the elements
@@ -4047,8 +4049,11 @@ static std::optional<unsigned> referent(unsigned Idx, const FlowState &St,
   return T;
 }
 
-/// The state of one binding leaf under \p St: its entity's referent's bits,
-/// Unknown when the referent is not identified. Storage assigned on some
+/// The state of one binding leaf under \p St: its entity's referent's bits --
+/// of the Element entities a leaf names at a constant index (through a marker,
+/// where they are initialized), and with those of dense storage's elements for
+/// a leaf naming it whole -- Unknown when the referent is not identified.
+/// Storage assigned on some
 /// path but not every one is Uninitialized for a consumer that requires
 /// initialization on \p EveryPath (P4222R2 §1.3) when a path that knows its
 /// state leaves it unassigned, and Unknown otherwise.
@@ -4076,19 +4081,41 @@ static LeafState leafState(const BindingLeaf &L, const FlowState &St,
   if (!L.Entity)
     return L.State;
   std::optional<unsigned> R = referent(*L.Entity, St, Storage);
-  // Elements at a constant index are initialized where each is, and the
-  // storage has no pending member; otherwise the leaf is judged as without
-  // them, an element of a marked pointer's referent by its form.
-  if (L.ElementIndex && R && !St.has(*L.Entity, FlowState::Offset) &&
-      !St.has(*R, FlowState::MembersPending)) {
-    bool All = true;
-    for (uint32_t I = *L.ElementIndex, N = I + L.ElementSpan; I != N && All;
-         ++I) {
-      std::optional<unsigned> E = Storage.elementEntity(*R, I);
-      All = E && St.has(*E, FlowState::Must);
-    }
-    if (All)
+  auto StateOf = [&](unsigned I) {
+    if (St.has(I, FlowState::Must))
       return LeafState::Initialized;
+    if (EveryPath ? St.has(I, FlowState::MayUnassigned)
+                  : !St.has(I, FlowState::May))
+      return LeafState::Uninitialized;
+    return LeafState::Unknown;
+  };
+  // The more uninitialized of two states.
+  auto Worse = [](LeafState A, LeafState B) {
+    if (A == LeafState::Uninitialized || B == LeafState::Uninitialized)
+      return LeafState::Uninitialized;
+    return A == LeafState::Unknown || B == LeafState::Unknown
+               ? LeafState::Unknown
+               : LeafState::Initialized;
+  };
+  // Elements at a constant index that each have an Element entity are judged
+  // by their own state alone -- unless initialized while the storage has a
+  // pending member; through a marker, only initialized ones are. Otherwise
+  // the leaf is judged as without them, an element of a marked pointer's
+  // referent by its form.
+  if (L.ElementIndex && R && !St.has(*L.Entity, FlowState::Offset)) {
+    std::optional<LeafState> Elems;
+    for (uint32_t I = *L.ElementIndex, N = I + L.ElementSpan; I != N; ++I) {
+      std::optional<unsigned> E = Storage.elementEntity(*R, I);
+      if (!E) {
+        Elems.reset();
+        break;
+      }
+      Elems = Elems ? Worse(*Elems, StateOf(*E)) : StateOf(*E);
+    }
+    if (Elems && (*Elems == LeafState::Initialized
+                      ? !St.has(*R, FlowState::MembersPending)
+                      : !L.PointerElement && !L.Element))
+      return *Elems;
   }
   if (L.PointerElement)
     return L.State;
@@ -4106,32 +4133,21 @@ static LeafState leafState(const BindingLeaf &L, const FlowState &St,
   }
   if (!R)
     return LeafState::Unknown;
-  auto StateOf = [&](unsigned I) {
-    if (St.has(I, FlowState::Must))
-      return LeafState::Initialized;
-    if (EveryPath ? St.has(I, FlowState::MayUnassigned)
-                  : !St.has(I, FlowState::May))
-      return LeafState::Uninitialized;
-    return LeafState::Unknown;
-  };
-  // The storage with its SubMembers takes the most uninitialized state
-  // among them: whole, all of them; below the storage, the SubMember the
-  // leaf names.
-  auto Worse = [](LeafState A, LeafState B) {
-    if (A == LeafState::Uninitialized || B == LeafState::Uninitialized)
-      return LeafState::Uninitialized;
-    return A == LeafState::Unknown || B == LeafState::Unknown
-               ? LeafState::Unknown
-               : LeafState::Initialized;
-  };
   LeafState S = StateOf(*R);
   if (!WithSubs)
     return S;
   LeafState StorageState = S;
   const TrackedEntity &E = Storage.Entities[*R];
+  // The storage with its SubMembers takes the most uninitialized state
+  // among them: whole, all of them; below the storage, the SubMember the
+  // leaf names.
   if (L.WholeLeaf) {
     for (unsigned I = E.Subs.first; I != E.Subs.second; ++I)
       S = Worse(S, StateOf(I));
+    // Dense storage named whole is as initialized as its worst element.
+    if (E.Dense)
+      for (unsigned I = E.Elems.first; I != E.Elems.second; ++I)
+        S = Worse(S, StateOf(I));
   } else if (std::optional<unsigned> Sub = Storage.subEntity(*R, L.Sub)) {
     S = Worse(S, StateOf(*Sub));
   } else if (L.Sub.Class && St.has(*R, FlowState::MembersPending)) {
@@ -4183,7 +4199,9 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
     Acc = combineLeafStates(Acc, State(L));
   // A construction on some path may have constructed the storage a marked
   // target's leaf names: whole or at its start, or, for a leaf naming it
-  // whole, part of it -- for an object named whole, any of its members.
+  // whole, part of it -- for an object named whole, any of its members; for
+  // elements at a constant index that each have an Element entity, one of
+  // them.
   auto MayBeConstructed = [&](const BindingLeaf &L) {
     if (L.Range.first != L.Range.second) {
       for (unsigned I = L.Range.first; I != L.Range.second; ++I)
@@ -4192,9 +4210,22 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
           return true;
       return false;
     }
-    if (!L.Entity || L.ViaHandle || St.has(*L.Entity, FlowState::Offset))
+    if (!L.Entity || St.has(*L.Entity, FlowState::Offset))
       return false;
     std::optional<unsigned> R = referent(*L.Entity, St, Storage);
+    if (L.ElementIndex && R) {
+      bool All = true, Any = false;
+      for (uint32_t I = *L.ElementIndex, N = I + L.ElementSpan; I != N && All;
+           ++I) {
+        std::optional<unsigned> E = Storage.elementEntity(*R, I);
+        All = E.has_value();
+        Any |= E && St.has(*E, FlowState::Constructed);
+      }
+      if (All)
+        return Any;
+    }
+    if (L.ViaHandle)
+      return false;
     return R && (((L.WholeLeaf || L.AtStart) &&
                   St.has(*R, FlowState::Constructed)) ||
                  (L.WholeLeaf && St.has(*R, FlowState::PartConstructed)));
@@ -4526,13 +4557,25 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
   // offset handle, or where the position reaches them only possibly -- and
   // mark those a construction at a known position reaches constructed; dense
   // storage whose elements are then all initialized is initialized whole
-  // (Promote).
+  // (Promote). A range credit of an extent the analysis does not see, from
+  // the storage's start, writes the object of the event entity's type there
+  // certainly, as it writes its storage.
   auto WriteElements = [&](const DefAssignEvent &Ev, unsigned R, bool May) {
     if (Ev.Sub.Class ||
         Storage.Entities[R].Elems.first == Storage.Entities[R].Elems.second)
       return;
     uint64_t Lo = 0, Hi = UINT64_MAX;
     bool Certain = !St.has(Ev.Idx, FlowState::Offset);
+    // The elements below StartHi are written certainly where the position
+    // reaches the others possibly.
+    uint64_t StartHi = 0;
+    auto FromStart = [&] {
+      if (!May && Certain)
+        if (std::optional<uint64_t> N =
+                Storage.spanOf(Storage.Entities[Ev.Idx].Type))
+          StartHi = *N;
+      Certain = false;
+    };
     switch (Ev.Pos) {
     case EventPos::Whole:
       // A range credit reaches the range; any other credit the object of the
@@ -4541,7 +4584,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
           !Storage.Entities[R].PointerReferent)
         break;
       if (Ev.Range != RangeCredit::None) {
-        Certain = false;
+        FromStart();
         break;
       }
       if (std::optional<uint64_t> N =
@@ -4559,21 +4602,24 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
       break;
     case EventPos::OpenEnded:
       Lo = Ev.Lo;
+      if (Lo == 0)
+        FromStart();
       Certain = false;
       break;
     case EventPos::Variable:
       Certain = false;
       break;
     }
-    bool Constructs = Certain && (Ev.Constructs == ConstructExtent::Start ||
-                                  (Ev.Constructs == ConstructExtent::Offset &&
-                                   Ev.Pos != EventPos::Whole));
+    bool Constructs =
+        Ev.Constructs == ConstructExtent::Start ||
+        (Ev.Constructs == ConstructExtent::Offset && Ev.Pos != EventPos::Whole);
     ForEachElement(R, Lo, Hi, [&](unsigned I) {
-      if (May || !Certain)
-        MayWrite(I);
-      else
+      bool Known = Certain || Storage.Entities[I].Index < StartHi;
+      if (!May && Known)
         Write(I);
-      if (Constructs)
+      else
+        MayWrite(I);
+      if (Known && Constructs)
         St.update(I, FlowState::Constructed,
                   SemaProfiles::isRawStorageType(Storage.Entities[R].Type)
                       ? FlowState::MayDestroyed
@@ -4621,15 +4667,20 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
       break;
     case DefAssignEventKind::Write:
       // A construction of elements reaches the referent's elements where
-      // they are of the designated element type.
+      // they are of the designated element type; an object of another type
+      // there may cover any element from its position.
       if (Ev.ElementsOnly) {
-        if (std::optional<unsigned> R = referent(Ev.Idx, St, Storage);
-            R && (Ev.Designated.isNull() ||
-                  designationCovers(Storage.Ctx, Ev.Designated,
-                                    SemaProfiles::designationBaseElement(
-                                        Storage.Entities[*R].Type),
-                                    Ev.RawExempt)))
+        std::optional<unsigned> R = referent(Ev.Idx, St, Storage);
+        if (!R)
+          break;
+        if (Ev.Designated.isNull() ||
+            designationCovers(
+                Storage.Ctx, Ev.Designated,
+                SemaProfiles::designationBaseElement(Storage.Entities[*R].Type),
+                Ev.RawExempt))
           WriteElements(Ev, *R, /*May=*/false);
+        else
+          ForEachElement(*R, Ev.Lo, UINT64_MAX, MayWrite);
         break;
       }
       Construct(Ev);
@@ -5744,7 +5795,7 @@ rangeElements(const TrackedStorage &Storage, const Expr *CallLike,
     if (BPos && EPos && !BPos->AtEnd && EPos->AtEnd &&
         namesSameStorage(BPos->Storage, EPos->Storage))
       return ElementPosition{Begin->Entity, EventPos::ToEnd,
-                             (uint32_t)Begin->Index};
+                             (uint32_t)Begin->Index, 0, true};
     std::optional<TrackedPosition> Last =
         trackedPosition(Storage, End, EP->getType());
     if (!Last || Last->Entity != Begin->Entity || Last->Index < Begin->Index ||
@@ -6157,6 +6208,15 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
       Ev.Lo = L.ElementAt->Lo;
       Ev.Hi = L.ElementAt->Hi;
       Ev.ElementsOnly = true;
+      Events.push_back(Ev);
+    }
+    // A construction at an element of what a marker refers to whose index the
+    // analysis does not resolve may have written its storage and any of its
+    // elements, and constructs none.
+    if (Kind == DefAssignEventKind::Write && Constructs && !L.R.Entity &&
+        L.ElementAt && L.ElementAt->Pos == EventPos::Variable) {
+      DefAssignEvent Ev{DefAssignEventKind::MayWrite, L.ElementAt->Entity, At};
+      Ev.Pos = EventPos::Variable;
       Events.push_back(Ev);
     }
     if (L.R.Entity && !L.R.Subobject) {
@@ -7677,9 +7737,15 @@ static void extractStdInitEvents(
         if (S.Profiles().isFlowTrackedLeaf(Leaf, AsPointerValue, DC, Use)) {
           AnyTracked = true;
           JudgedLeaves.insert(Leaf.E);
+          bool Elements = Use == SemaProfiles::FlowLeafUse::ElementRead ||
+                          Use == SemaProfiles::FlowLeafUse::MarkedTarget;
           TrackedStorage::Resolution R = Storage.resolveFlowLeaf(
-              Leaf, AsPointerValue, QualType(), /*RawExempt=*/false,
-              /*Elements=*/Use == SemaProfiles::FlowLeafUse::ElementRead);
+              Leaf, AsPointerValue, QualType(), /*RawExempt=*/false, Elements);
+          // Pointer arithmetic bound to a marked target points to an element
+          // of what a marked pointer or handle refers to.
+          if (!R.Entity && AsPointerValue &&
+              Use == SemaProfiles::FlowLeafUse::MarkedTarget)
+            R = Storage.resolveElementLeaf(Leaf, AsPointerValue);
           L.Entity = R.Entity;
           L.Sub = R.Sub;
           L.WholeLeaf = !R.Subobject;
@@ -7687,7 +7753,7 @@ static void extractStdInitEvents(
           L.ViaHandle = R.ViaHandle;
           L.Element = R.Element;
           L.PointerElement = R.PointerElement;
-          if (Use == SemaProfiles::FlowLeafUse::ElementRead) {
+          if (Elements) {
             L.ElementIndex = R.ElementIndex;
             L.ElementSpan = R.ElementSpan;
           }

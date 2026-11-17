@@ -5983,10 +5983,12 @@ bool SemaProfiles::isFlowTrackedLeaf(const ShapeLeaf &Leaf, bool AsPointerValue,
   std::optional<FlowLeafShape> Shape = flowLeafShape(E, Leaf.Arms, Pointee);
   if (!Shape)
     return false;
-  // An element at a constant index of what a marked pointer refers to, for
-  // an ElementRead: judged by the element's own state (P4222R2 §4.6).
-  bool ConstantElement = Use == FlowLeafUse::ElementRead &&
-                         Shape->ElementIndex && Shape->ElementFreePrefix == 0;
+  // An element at a constant index of what a marked pointer, handle, or
+  // reference refers to, for an ElementRead or a MarkedTarget: judged by the
+  // element's own state (P4222R2 §4.6).
+  bool ConstantElement =
+      (Use == FlowLeafUse::ElementRead || Use == FlowLeafUse::MarkedTarget) &&
+      Shape->ElementIndex && Shape->ElementFreePrefix == 0;
   if (Shape->IsThis) {
     const CXXMethodDecl *MD = enclosingInstanceMethod(CurContext);
     // *elem, elem->m: a marked pointer member's referent or a subobject of
@@ -6037,8 +6039,9 @@ bool SemaProfiles::isFlowTrackedLeaf(const ShapeLeaf &Leaf, bool AsPointerValue,
     return true;
   };
   // *up, up->m: a marked handle's referent or a subobject of it; an element
-  // (s[i], or through an offset handle) only for an ElementRead.
-  bool Elements = Use == FlowLeafUse::ElementRead;
+  // (s[i], or through an offset handle) only for an ElementRead, or at a
+  // constant index.
+  bool Elements = Use == FlowLeafUse::ElementRead || ConstantElement;
   if (Shape->ThroughHandle)
     return (!Shape->Subscript || Elements) && isFlowTrackedHandleVar(V) &&
            NoteSubPath(handleValueType(V->getType()));
@@ -6052,7 +6055,7 @@ bool SemaProfiles::isFlowTrackedLeaf(const ShapeLeaf &Leaf, bool AsPointerValue,
   if (V->hasAttr<UninitAttr>())
     return NoteSubPath(V->getType());
   // r, r.m: a marked reference's referent or a subobject of it; an element
-  // only for an ElementRead.
+  // only for an ElementRead, or at a constant index.
   if (V->hasAttr<RefToUninitAttr>() && V->getType()->isReferenceType())
     return (!Shape->Subscript || Elements) &&
            NoteSubPath(V->getType().getNonReferenceType());

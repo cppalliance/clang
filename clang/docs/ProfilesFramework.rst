@@ -576,9 +576,13 @@ construct -- reads every subobject) are rejected unless
 the storage is initialized on every path reaching the read (§1.3) -- by a
 whole-entity store, a ``[[must_init]]`` or ``[[now_init]]`` call, or
 ``std::construct_at``; an element at a constant index (``arr[1]``,
-``p[2]``, ``s[2]``) also by a construction of that element (§4.6), while one
-at a variable index (``arr[i]``) needs the storage initialized, as an array
-of at most 16 elements is once each of its elements is; a path
+``p[2]``, ``s[2]``) also by a construction of that element (§4.6), and an
+element of an array by its own state alone: not after a destroy of it, nor
+past a range of constant bounds a call initialized (after
+``std::uninitialized_fill(a, a + 2, v)``, ``a[1]`` is initialized and
+``a[3]`` is not), while one at a variable index (``arr[i]``) needs the
+storage initialized, as an array of at most 16 elements is once each of its
+elements is; a path
 past a mutable alias of the pointer, which leaves the referent's state
 unknown, does not count against the read (see
 `Binding Pointers and References`_):
@@ -938,9 +942,11 @@ it refers to no storage the analysis identifies.  Passing
 to a ``[[ref_to_uninit]]`` parameter is judged the same way and asserts
 nothing after the call.  A construction of an element at a constant index
 (``std::construct_at(&a[1], v)``, ``std::construct_at(p + 1, v)``)
-initializes that element alone (§4.6), and an array of at most 16 elements
-whole once every element is initialized: a marked binding of one of them
-(``a + 1``) or a construction at a variable index is then rejected.  Element
+initializes that element alone (§4.6), so an unmarked binding of an array of
+at most 16 elements (``sink(a)``) is rejected while one of its elements is
+uninitialized, and the array is initialized whole once every element is: a
+marked binding of one of them (``a + 1``) or a construction at a variable
+index is then rejected.  Element
 accesses (``p[i]``, ``a[0]``) are never initialized by an element store, and
 a store through a conditional target (``(c ? p : q) = e``) initializes
 neither arm for the purpose of a later marked binding.  A lambda's or
@@ -988,17 +994,24 @@ as far as the analysis can see -- through a marked pointer, whose extent is
 unknown (``std::uninitialized_move(old, old + n, p)``) -- holds both objects
 and uninitialized slots, so a marked binding of it that does not construct it
 is accepted (``int *q [[ref_to_uninit]] = p;``), while a construction there
-is still rejected.  Constructions of elements past the first are not judged
-against each other, a destroy of the element at index 0 ends the object a
+is still rejected.  An element at a constant index -- of an array, or of what
+a marked pointer, reference, or handle refers to (``&a[1]``, ``p + 1``,
+``&s[1]``) -- is constructed once: a construction or marked binding of it is
+judged by that element alone, rejected once it may hold an object
+(``std::construct_at(&a[1])`` twice, ``std::construct_at(&s[0])`` after a
+fill of all of ``s``) and accepted while it holds none, whatever the rest of
+the storage holds.  A construction at a variable index constructs no element
+the analysis follows.  A destroy of the element at index 0 ends the object a
 construction began there, an element destroyed at a constant index or by a
-range destroy of constant bounds (``std::destroy(a + 1, a + 4)``) may be
-constructed there again, and a binding through an iterator or a handle's
-member call (``*it``, a range-for's element, ``s.data()``) or an offset
-handle are judged by the state on every path alone.  A marked reference loop
-variable of a range-for binds an element of its range, so its binding is
-judged against the range's elements: ``for (int &x [[ref_to_uninit]] : a)`` is
-accepted while the array ``a`` is uninitialized and rejected once it is
-initialized.
+range destroy of constant bounds or to the storage's end
+(``std::destroy(a + 1, a + 4)``, ``std::destroy(s.begin() + 1, s.end())``)
+may be constructed there again, and a binding through an iterator or a
+handle's member call (``*it``, a range-for's element, ``s.data()``) or an
+offset handle are judged by the state on every path alone.  A marked
+reference loop variable of a range-for binds an element of its range, so its
+binding is judged against the range's elements:
+``for (int &x [[ref_to_uninit]] : a)`` is accepted while the array ``a`` is
+uninitialized and rejected once it is initialized.
 ``memset``, ``memcpy``, ``memmove``, and a ``[[must_init]]`` or
 ``[[now_init]]`` parameter whose pointee is ``void``, ``char``,
 ``unsigned char``, or ``std::byte`` claim the bytes and initialize the whole

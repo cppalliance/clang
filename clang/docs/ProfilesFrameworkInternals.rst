@@ -1537,10 +1537,13 @@ object) clears both, and a destroy at the storage's start
 storage whole reads both, one at its start (``Resolution::AtStart``: no member
 step below the entity and no element step but at index zero,
 ``FlowLeafShape::OffsetElement``) reads ``Constructed``, and an object named
-whole by its member entities reads theirs; a leaf through a handle's member
-call (``Resolution::ViaHandle``) or an offset handle, and the argument of an
-``AssertUninit`` default-construct row (``BindingSite::AssertUninit``), read
-neither.  Storage a range credit initialized in part on every path -- one not
+whole by its member entities reads theirs; a leaf naming elements at a
+constant index that each have an element entity reads their ``Constructed``
+alone (see `Flow-Tracked Storage (std::init)`_); any other leaf through a
+handle's member call (``Resolution::ViaHandle``) or an offset handle, and the
+argument of an ``AssertUninit`` default-construct row
+(``BindingSite::AssertUninit``), read neither.  Storage a range credit
+initialized in part on every path -- one not
 proven whole (``RangeCredit::Part``, ``FlowState::RangePart``): a marked
 pointer's referent, whose extent is unknown, or a handle built over part of
 its storage -- holds initialized objects and uninitialized slots, the mixture
@@ -1674,9 +1677,13 @@ first.  Each event has a *position* (``EventPos``), the elements it reaches.
 A credit, store, or construction naming the storage whole reaches the object
 of its entity's type at the storage's start -- every element of an array
 named whole, element 0 of a marked pointer's referent -- a range credit the
-range it proves (``RangeCredit::Whole``) and possibly every element
-otherwise, and one at a constant index the elements it names; one at a
-variable index reaches every element possibly and constructs none.  Any other
+range it proves (``RangeCredit::Whole``), and otherwise that object
+certainly, as it writes the storage whole (the trusted count, `Known Gaps
+(std::init)`_), and every other element possibly; one at a constant index
+reaches the elements it names, or, constructing an object of another type
+than the storage's base element, possibly every element from there; one at a
+variable index reaches every element possibly and constructs none, through a
+marker too.  Any other
 event on the storage -- a kill, a whole destroy, a reset, an escape, a
 reseat, a marked binding's assertion -- reaches every element.  A destroy at
 a constant index ends the elements it names, of a member of one that
@@ -1710,13 +1717,23 @@ elements a leaf names at a constant index, when each was destroyed since
 (``CoversNamed``).  Dense storage whose every element is initialized is
 initialized whole (``Promote``): it takes ``Must`` and ``WholeRange``, and
 ``Constructed`` when every element is constructed, while its elements keep
-their own state.  A read or an
-unmarked binding of elements at a constant index is initialized where each is
-initialized on every path and the storage has no pending member
-(``leafState``), and otherwise judged as without them: below an owned array
-by the storage, through a marked handle or reference by ``WholeRange``,
-through a marked pointer by its form.  The remaining blind spots are listed
-in `Known Gaps (std::init)`_.
+their own state.  A read, a binding, or a
+construction of elements at a constant index that each have an element
+entity is judged by their state alone (``leafState``): initialized where each
+is initialized on every path and the storage has no pending member, and
+below owned storage uninitialized or unknown as they are otherwise, so a read
+of an element destroyed, or past a range of constant bounds, is rejected
+although the storage is initialized.  Through a marker, elements that are not
+initialized are judged as without them -- through a marked handle or
+reference by ``WholeRange``, through a marked pointer by its form -- as what
+a marker refers to is uninitialized by its form (P4222R2 §4.3).  A
+construction or marked binding of such elements reads
+their ``Constructed`` alone (``judgeBindingSite``), so an element is
+constructed once whatever the storage's start holds.  Dense storage named
+whole is as initialized as its worst element, for a copy of the array and an
+unmarked binding of it -- but for an unmarked binding of storage itself
+initialized, which binds the object there.  The remaining blind spots are
+listed in `Known Gaps (std::init)`_.
 
 
 .. _profiles-init-known-gaps:
@@ -2067,9 +2084,12 @@ Missed Diagnostics
   ``std::destroy_n`` and their ``std::ranges`` objects take a pointer or a
   class-type iterator, or an array or class-type range.  A whole
   ``[[uninit]]`` array passed as a range is initialized or destroyed whatever
-  the range's length.  ``std::now_init``'s argument is judged by its marking
-  alone, so a marked pointer or an ``[[uninit]]`` variable's address is
-  accepted where the storage is known to be initialized.
+  the range's length -- but for its elements past a range of constant bounds
+  that does not cover them: after ``std::uninitialized_fill(a, a + 2, v)``,
+  ``a[i]`` and an unmarked binding of ``a`` are accepted, ``a[3]`` is not.
+  ``std::now_init``'s argument is judged by its marking alone, so a marked
+  pointer or an ``[[uninit]]`` variable's address is accepted where the
+  storage is known to be initialized.
 - A default-construct row whose range only keeps its state
   (``AssertUninit``) is not judged by the construction bits: over
   ``int a [[uninit]] [2]``, ``std::construct_at(&a[0], 1)`` followed by
@@ -2214,9 +2234,16 @@ Missed Diagnostics
 - Making another member of a union active -- a store, a placement ``new`` --
   over a live member whose type has a non-trivial destructor is accepted:
   union members' lifetimes are not tracked.
-- Constructing the same element past the first twice
-  (``std::construct_at(&a[1])`` twice; an element through a marker) is not
-  detected: elements are not tracked, only the storage's start.
+- A construction or marked binding of an element without an element entity
+  -- past the element caps, or of storage the leaf's static resolution does
+  not name -- is judged by its storage, so a second construction of such an
+  element past the first is not detected.  Nor is a construction at a
+  constant index after one at a variable index
+  (``std::construct_at(p + i, v)`` then ``std::construct_at(p + 2, v)``): the
+  one at a variable index constructs no element the analysis follows (the
+  order P4222R2 §4.6's example does not show).  It may have written any
+  element, so through a marker an unmarked binding of the whole referent
+  after it is not judged (``sink(p)``), as for an owned array.
 - A marked binding of storage a plain store initialized on some path only is
   accepted (``if (c) u = 1; int *p [[ref_to_uninit]] = &u;``): only
   constructions count against a marked binding on some path.
