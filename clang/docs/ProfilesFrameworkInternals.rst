@@ -1199,8 +1199,11 @@ array does not cover the array, ``designationCovers``) and a construction when
 the body's first statement constructs, given only where each leaf of the range
 names tracked storage whole; the range's ``__range`` binding and an unmarked
 loop variable's then add no site, their tracked leaves consumed
-(``AddBinding``'s ``Consume``).  A range-for whose first statement is a
-recognized range-for over its own loop variable is credited the same way: the
+(``AddBinding``'s ``Consume``), and the first statement's binding of an
+unmarked loop variable to a marked parameter is judged against the range's
+elements, as the variable's binding would be if it were marked.  A range-for
+whose first statement is a recognized range-for over its own loop variable is
+credited the same way: the
 inner loop initializes each element whole, provided it completes -- no
 ``break`` of its own and no ``goto`` -- since the outer loop goes on to the
 next element either way; the inner loop's own credit, of storage named
@@ -1302,7 +1305,18 @@ from a capture initializer, which binds nothing the user wrote, neither side
 judges such a check (`Known Gaps (std::init)`_).  Any other leftover is an
 enumeration bug: ``-fprofiles-verify-deferred-checks`` (``-cc1`` only; the
 ``std::init`` tests pass it) reports each one as an error, and in every build it
-is then judged by form.  The record is verification only, never the source of
+is then judged by form.  One binding is deferred with no tracked leaf: a marked
+target's source naming an unmarked reference range-for loop variable
+(``SemaProfiles::rangeForElementDesignation``), which only the pass can tell
+is a recognized range-for's construction of its element.  Where the loop's
+range is credited (``appendLoopCredits``), the binding is judged at its
+program point against the range's elements, as a marked loop variable's
+binding is, so a construction after the range was constructed is a second
+one; otherwise it is judged by form after the pass with no verification error
+(``DeferredInitSite::LoopElement``).  In a dependent context nothing is
+recorded, so in a template definition it is judged by form at the definition
+(`Known Gaps (std::init)`_).
+The record is verification only, never the source of
 the pass's sites: TreeTransform reuses non-dependent nodes, which never re-enter
 the funnels, so the CFG derivation stays authoritative and the invariant checked
 is that recorded sites are a subset of judged ones.  No site is recorded where
@@ -1949,12 +1963,18 @@ Deliberate Strictnesses
   recognized as initializing it -- its body does not begin with a store to, an
   initializing call on, or a completing range-for over its element
   (``if (c) continue;`` first, ``x = x + 1``, an inner loop that may
-  ``break``, a nest of more than four loops), it names the range, it copies
-  the element or binds a const reference, or it constructs through an
-  unmarked loop variable -- binds the range to its implicit ``__range``
-  reference, an unmarked binding, so before the array is filled the loop is
-  rejected there whatever its body does.  A fill of the whole array before the
-  loop, or a body that begins by storing the element, is the remedy.
+  ``break``, a nest of more than four loops), it names the range, or it
+  copies the element or binds a const reference -- binds the range to its
+  implicit ``__range`` reference, an unmarked binding, so before the array is
+  filled the loop is rejected there whatever its body does.  A fill of the
+  whole array before the loop, or a body that begins by storing the element,
+  is the remedy.
+- In a template, a recognized range-for that constructs its element through
+  an unmarked loop variable by a call that does not depend on a template
+  parameter (``for (int &x : a) std::construct_at(&x, v);``) has that
+  construction judged by its form at the template's definition, where no flow
+  pass runs: the unmarked variable refers to initialized memory, so the
+  construction is rejected.  Marking the loop variable is the remedy.
 - In a constructor, a binding of, or a destroy through, a member reached by a
   pointer-to-data-member step on the current object (``&(this->*pm).d``) is
   judged by its form, so it is rejected even after the member is constructed,

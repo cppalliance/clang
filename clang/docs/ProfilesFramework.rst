@@ -1152,9 +1152,10 @@ non-const element bound directly (``T &``, ``auto &``, ``auto &&``), and the
 body's first statement is a built-in store of scalar type to it
 (``for (int &x : a) x = 0;``), a call that initializes the storage it refers
 to -- passed as ``&x``, ``std::addressof(x)``, or ``x`` to a parameter the
-callee initializes, a construction (``std::construct_at(&x, v)``) only through
-a marked loop variable -- whose stored value or other arguments do not name the
-variable, or a range-for over the variable itself that initializes its range
+callee initializes, a construction (``std::construct_at(&x, v)``) included,
+through a marked loop variable or an unmarked one -- whose stored value or
+other arguments do not name the variable, or a range-for over the variable
+itself that initializes its range
 this way and holds no ``break`` of its own and no ``goto``
 (``for (auto &row : m) for (int &x : row) x = 0;``, in a nest of at most four
 loops); and the body names no variable of the range expression but an
@@ -1163,7 +1164,10 @@ what a marked reference or handle refers to -- is then initialized where the
 loop exits normally, constructed by a construction and assigned by a store,
 and its binding to the loop's implicit reference is not judged; a path that
 leaves the loop by a ``break``, ``return``, ``goto``, or ``throw`` leaves the
-range as it was.  Any other range-for over uninitialized storage is rejected at
+range as it was.  A construction through the loop variable, marked or not, is
+judged against the range's elements, so after the range is filled
+``for (int &x : a) std::construct_at(&x, v);`` is rejected as a second
+construction.  Any other range-for over uninitialized storage is rejected at
 that binding.
 
 A placement ``new`` through a reserved placement ``operator new``

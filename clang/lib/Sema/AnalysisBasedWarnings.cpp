@@ -6506,24 +6506,27 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
 /// block to its exit, which a path leaving the loop by a break, return, goto,
 /// or throw does not take. A recognized range-for
 /// (SemaProfiles::initializingRangeFor) credits its range -- as a known
-/// callee's range parameter is credited, designated by the element type, a
-/// construction when the loop's first statement constructs -- provided each
-/// leaf of the range names tracked storage whole (several of them, on the
-/// arms of a conditional, may each be initialized); the bindings that credit
-/// stands for -- the range's \c __range binding and an unmarked loop
-/// variable's -- go to \p Credited, consumed instead of judged
-/// (extractStdInitEvents). A recognized counted loop
+/// callee's range parameter is credited, designated by the element type's
+/// base element, a construction when the loop's first statement constructs --
+/// provided each leaf of the range names tracked storage whole (several of
+/// them, on the arms of a conditional, may each be initialized); the bindings
+/// that credit stands for -- the range's \c __range binding and an unmarked
+/// loop variable's -- go to \p Credited, consumed instead of judged
+/// (extractStdInitEvents), and the first statement's designation of an
+/// unmarked loop variable to \p Designations, its binding judged as the
+/// variable's marked binding would be. A recognized counted loop
 /// (SemaProfiles::initializingCountedLoop) over a parameter the body must
 /// initialize credits that parameter's ParamReferent whole, as a call to a
 /// [[must_init]] parameter would (TrackedStorage::EntryTargets); an index
 /// loop over any other marked pointer -- a variable, a parameter, or a pointer
 /// member of the current object -- credits what the pointer refers to there
 /// from its start on, as std::uninitialized_fill_n would.
-static void appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
-                              const TrackedStorage &Storage,
-                              EdgeEventMap &EdgeEvents,
-                              llvm::SmallPtrSetImpl<const VarDecl *> &Credited,
-                              SmallVectorImpl<const Expr *> &UnresolvedLeaves) {
+static void
+appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
+                  const TrackedStorage &Storage, EdgeEventMap &EdgeEvents,
+                  llvm::SmallPtrSetImpl<const VarDecl *> &Credited,
+                  llvm::SmallPtrSetImpl<const DeclRefExpr *> &Designations,
+                  SmallVectorImpl<const Expr *> &UnresolvedLeaves) {
   for (const CFGBlock *Cond : cfg) {
     const Stmt *Term = Cond->getTerminatorStmt();
     if (!isa_and_nonnull<CXXForRangeStmt, ForStmt>(Term) ||
@@ -6603,8 +6606,11 @@ static void appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
                                                  : RangeCredit::Part);
     llvm::append_range(EdgeEvents[Edge], Credit);
     Credited.insert(Range);
-    if (!LI->LoopVar->hasAttr<RefToUninitAttr>())
+    if (!LI->LoopVar->hasAttr<RefToUninitAttr>()) {
       Credited.insert(LI->LoopVar);
+      if (LI->Designation)
+        Designations.insert(LI->Designation);
+    }
   }
 }
 
@@ -7147,7 +7153,9 @@ static void extractStdInitEvents(
 
   // The recognized loops' credits, and the bindings they stand for.
   llvm::SmallPtrSet<const VarDecl *, 4> Credited;
-  appendLoopCredits(S, D, cfg, Storage, EdgeEvents, Credited, UnresolvedLeaves);
+  llvm::SmallPtrSet<const DeclRefExpr *, 4> Designations;
+  appendLoopCredits(S, D, cfg, Storage, EdgeEvents, Credited, Designations,
+                    UnresolvedLeaves);
 
   // Pass two: the events, in CFG element order.
   for (const CFGBlock *B : cfg) {
@@ -8020,6 +8028,32 @@ static void extractStdInitEvents(
                            (SemaProfiles::isHandleType(T) &&
                             SemaProfiles::isAssignmentSource(Parm)))) {
                   size_t First = Sites.size();
+                  // A credited range-for's first statement constructing its
+                  // element through an unmarked loop variable binds the
+                  // range's element, judged as the variable's marked binding
+                  // would be (appendLoopCredits).
+                  if (const DeclRefExpr *Ref =
+                          Parm && Roles.isMarkedParam(Parm) &&
+                                  !Designations.empty()
+                              ? SemaProfiles::rangeForElementDesignation(Arg, T)
+                              : nullptr;
+                      Ref && Designations.contains(Ref)) {
+                    const auto *X = cast<VarDecl>(Ref->getDecl());
+                    JudgedLeaves.insert(Ref);
+                    AddBinding(K::Variable, Loc, /*TargetMarked=*/true,
+                               X->getType(), SemaProfiles::rangeForRangeInit(X),
+                               nullptr, CallLike, /*EveryPath=*/false,
+                               /*AsRange=*/true, X);
+                    for (BindingSite &Site : llvm::drop_begin(Sites, First)) {
+                      Site.Kind = K::Parameter;
+                      Site.IsReference = T->isReferenceType() && !AsRange;
+                      Site.HandleType = SemaProfiles::isHandleType(T) || AsRange
+                                            ? T.getNonReferenceType()
+                                            : QualType();
+                      Site.Constructs = true;
+                    }
+                    return;
+                  }
                   AddBinding(
                       K::Parameter, Loc, Parm && Roles.isMarkedParam(Parm), T,
                       Arg, nullptr, CallLike,
@@ -9707,16 +9741,24 @@ static void collectUnenumeratedExprs(const ASTContext &Ctx, const Decl *D,
 /// dropped, as is one below a construct the engine does not enumerate
 /// (collectUnenumeratedExprs). Any other leftover is an enumeration bug: an
 /// error under -fprofiles-verify-deferred-checks, and judged by form in every
-/// build.
+/// build. A leftover deferred for a recognized range-for alone
+/// (DeferredInitSite::LoopElement) is judged by form.
 static void verifyDeferredInitSites(
     Sema &S, const Decl *D, ArrayRef<SemaProfiles::DeferredInitSite> Deferred,
     const CFG *cfg, const llvm::SmallPtrSetImpl<const Expr *> &Judged) {
+  auto Unjudged = [&](const SemaProfiles::DeferredInitSite &Site) {
+    return llvm::none_of(Site.TrackedLeaves, [&](const Expr *Leaf) {
+      return Judged.contains(Leaf);
+    });
+  };
+  for (const SemaProfiles::DeferredInitSite &Site : Deferred)
+    if (Site.LoopElement && Unjudged(Site))
+      S.Profiles().judgeDeferredInitSiteByForm(Site, D);
   if (!cfg)
     return;
   SmallVector<const SemaProfiles::DeferredInitSite *, 4> Leftover;
   for (const SemaProfiles::DeferredInitSite &Site : Deferred)
-    if (llvm::none_of(Site.TrackedLeaves,
-                      [&](const Expr *Leaf) { return Judged.contains(Leaf); }))
+    if (!Site.LoopElement && Unjudged(Site))
       Leftover.push_back(&Site);
   if (Leftover.empty())
     return;

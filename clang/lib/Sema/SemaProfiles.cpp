@@ -3397,6 +3397,7 @@ SemaProfiles::initializingRangeFor(const CXXForRangeStmt *S) {
   };
   const Stmt *S0 = firstLoopStatement(S->getBody());
   std::optional<bool> Constructs;
+  const DeclRefExpr *Designation = nullptr;
   if (const auto *Inner = dyn_cast_or_null<CXXForRangeStmt>(S0)) {
     // A range-for over the variable itself that completes, in a nest of at
     // most 4 loops, initializes the element.
@@ -3422,12 +3423,12 @@ SemaProfiles::initializingRangeFor(const CXXForRangeStmt *S) {
             if (!E)
               return false;
           }
-          return NamesX(E->IgnoreParens());
+          if (!NamesX(E->IgnoreParens()))
+            return false;
+          Designation = cast<DeclRefExpr>(E->IgnoreParens());
+          return true;
         },
         [&](const Expr *E) { return !holdsStmtExprOr(E, NamesX); });
-    // A construction needs a marked variable.
-    if (Constructs && *Constructs && !X->hasAttr<RefToUninitAttr>())
-      return std::nullopt;
   }
   if (!Constructs)
     return std::nullopt;
@@ -3450,6 +3451,7 @@ SemaProfiles::initializingRangeFor(const CXXForRangeStmt *S) {
     return std::nullopt;
   LoopInitialization LI;
   LI.LoopVar = X;
+  LI.Designation = Designation;
   LI.Constructs = *Constructs;
   return LI;
 }
@@ -3743,6 +3745,23 @@ SemaProfiles::initializingCountedLoop(const ASTContext &Ctx, const ForStmt *S,
 bool SemaProfiles::isMarkedRangeForElement(const VarDecl *V, const Expr *Init) {
   return V && V->hasAttr<RefToUninitAttr>() &&
          V->getType()->isReferenceType() && rangeForRangeInit(V, Init);
+}
+
+const DeclRefExpr *SemaProfiles::rangeForElementDesignation(const Expr *Src,
+                                                            QualType T) {
+  const Expr *E = Src->IgnoreParenImpCasts();
+  if (T->isPointerType()) {
+    E = addressOfOperand(E);
+    if (!E)
+      return nullptr;
+    E = E->IgnoreParens();
+  }
+  const auto *DRE = dyn_cast<DeclRefExpr>(E);
+  const auto *V = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  return V && V->getType()->isReferenceType() &&
+                 !V->hasAttr<RefToUninitAttr>() && rangeForRangeInit(V)
+             ? DRE
+             : nullptr;
 }
 
 bool SemaProfiles::isFlowTrackedHandleVar(const VarDecl *V) {
@@ -4482,7 +4501,7 @@ bool SemaProfiles::isLambdaOrBlockBody(const DeclContext *DC) {
          (Owner && isLambdaCallOperator(cast<DeclContext>(Owner)));
 }
 
-void SemaProfiles::recordDeferredInitSite(DeferredInitSite Site) {
+bool SemaProfiles::recordDeferredInitSite(DeferredInitSite Site) {
   const Sema::ExpressionEvaluationContextRecord &EC =
       SemaRef.currentEvaluationContext();
   if ((EC.Context != Sema::ExpressionEvaluationContext::PotentiallyEvaluated &&
@@ -4490,11 +4509,12 @@ void SemaProfiles::recordDeferredInitSite(DeferredInitSite Site) {
            Sema::ExpressionEvaluationContext::PotentiallyEvaluatedIfUsed) ||
       EC.isDiscardedStatementContext() || EC.isImmediateFunctionContext() ||
       SemaRef.isSFINAEContext() || SemaRef.CurContext->isDependentContext())
-    return;
+    return false;
   const Decl *Owner = flowAnalysisOwner(SemaRef.CurContext);
   if (!Owner)
-    return;
+    return false;
   DeferredInitSites[Owner].push_back(std::move(Site));
+  return true;
 }
 
 SmallVector<SemaProfiles::DeferredInitSite, 4>
@@ -4720,6 +4740,27 @@ void SemaProfiles::judgeInitProfileBinding(
     Site.Placement = Placement;
     recordDeferredInitSite(std::move(Site));
     return;
+  }
+  // A marked target's source naming an unmarked range-for loop variable may
+  // be a recognized range-for's construction of its element, which the flow
+  // pass judges against the range; it judges any other by form.
+  if (const DeclRefExpr *Ref = !AfterFlowPass && !ByForm && TargetMarked
+                                   ? rangeForElementDesignation(Src, T)
+                                   : nullptr) {
+    DeferredInitSite Site{DeferredInitSite::Kind::Binding,
+                          Kind,
+                          Loc,
+                          TargetMarked,
+                          T,
+                          Src,
+                          Subject,
+                          {Ref}};
+    Site.ValueCopy = ValueCopy;
+    Site.AsRange = AsRange;
+    Site.Placement = Placement;
+    Site.LoopElement = true;
+    if (recordDeferredInitSite(std::move(Site)))
+      return;
   }
   // The expression-check template policy (ProfilesFrameworkInternals.rst,
   // "Check Sites"): without a Decl an instantiation-dependent source defers to

@@ -522,15 +522,23 @@ public:
   /// judged against the range's elements (rangeForRangeInit, with \p Init).
   static bool isMarkedRangeForElement(const VarDecl *V,
                                       const Expr *Init = nullptr);
+  /// The unmarked reference loop variable of a range-for statement that
+  /// \p Src, bound as \p T, names -- through \c & or \c std::addressof for a
+  /// pointer -- as a recognized range-for's first statement designates its
+  /// element (initializingRangeFor), or null.
+  static const DeclRefExpr *rangeForElementDesignation(const Expr *Src,
+                                                       QualType T);
   /// A loop the flow pass credits on its exit as initializing storage element
-  /// by element: the range-for's loop variable, or the counted loop's pointer
-  /// P with P's value as the loop's first statement names it, whether the
-  /// loop steps P itself, and, for a parameter P, whether the function
-  /// modifies P nowhere but in that step; and whether the loop body's first
-  /// statement constructs the element rather than assigning it or writing it
-  /// in any state.
+  /// by element: the range-for's loop variable, with the loop variable as its
+  /// first statement designates it (rangeForElementDesignation), or the
+  /// counted loop's pointer P, with P's value as the loop's first statement
+  /// names it, whether the loop steps P itself, and, for a parameter P,
+  /// whether the function modifies P nowhere but in that step; and whether
+  /// the loop body's first statement constructs the element rather than
+  /// assigning it or writing it in any state.
   struct LoopInitialization {
     const VarDecl *LoopVar = nullptr;
+    const DeclRefExpr *Designation = nullptr;
     const ValueDecl *Pointer = nullptr;
     const Expr *PointerValue = nullptr;
     bool Iterator = false;
@@ -541,13 +549,12 @@ public:
   /// reference loop variable binding \c *__begin directly, to a non-const
   /// element, whose body begins with a built-in scalar store to the variable,
   /// a call that initializes the parameter receiving \c &x,
-  /// \c std::addressof(x), or \c x -- a construction only through a marked
-  /// variable --, the store's value and the call's other arguments naming
-  /// neither the variable nor holding a statement expression, or a range-for
-  /// over the variable itself that this function recognizes and that holds
-  /// no goto and no break of its own, in a nest of at most 4 loops; and whose
-  /// body names no variable of non-arithmetic type (nor \c this) the range
-  /// initializer names. None otherwise.
+  /// \c std::addressof(x), or \c x, the store's value and the call's other
+  /// arguments naming neither the variable nor holding a statement
+  /// expression, or a range-for over the variable itself that this function
+  /// recognizes and that holds no goto and no break of its own, in a nest of
+  /// at most 4 loops; and whose body names no variable of non-arithmetic type
+  /// (nor \c this) the range initializer names. None otherwise.
   static std::optional<LoopInitialization>
   initializingRangeFor(const CXXForRangeStmt *S);
   /// The for statement \p S of the function body \p FunctionBody as a loop
@@ -1059,6 +1066,11 @@ public:
     /// Binding: the source is a reserved placement new's address
     /// (judgeInitProfileBinding's \p Placement).
     bool Placement = false;
+    /// Binding: deferred only because its source designates an unmarked
+    /// range-for loop variable (rangeForElementDesignation), which the flow
+    /// pass judges against the range when the loop is credited and leaves to
+    /// the form judgment otherwise.
+    bool LoopElement = false;
   };
 
   /// The body whose flow pass judges a check deferred in \p DC: the
@@ -1367,8 +1379,9 @@ private:
   /// dependent context (the instantiation records what it rebuilds), an
   /// evaluation context other than a potentially-evaluated one, a discarded
   /// statement, or an immediate function context. A recorded site the CFG
-  /// does not contain is dropped by verifyDeferredInitSites.
-  void recordDeferredInitSite(DeferredInitSite Site);
+  /// does not contain is dropped by verifyDeferredInitSites. Returns whether
+  /// the site was recorded.
+  bool recordDeferredInitSite(DeferredInitSite Site);
 
   /// The destroy rules (P4222R2 §4.4, §4.6) for \p Src, bound as \p T and
   /// destroyed by \p Destroyer: a source with a flow-tracked leaf

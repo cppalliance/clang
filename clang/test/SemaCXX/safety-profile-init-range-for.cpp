@@ -177,7 +177,7 @@ void body_names_range() {
   }
 }
 
-// A copy of the element, a const reference, and an unmarked construction are not recognized
+// A copy of the element and a const reference are not recognized
 void element_copy() {
   int a [[uninit]] [4];
   for (int x : a) // expected-error {{reference to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
@@ -188,8 +188,40 @@ void const_reference() {
   for (const int &x : a) // expected-error {{reference to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
     use(x);
 }
+
+// A construction through an unmarked loop variable initializes the range
 void unmarked_construct() {
   int a [[uninit]] [4];
-  for (int &x : a) // expected-error {{reference to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
+  for (int &x : a)
+    std::construct_at(&x, 1);
+  use(a[3]);
+}
+
+// The construction through an unmarked loop variable constructs the range's
+// elements, so it is rejected after the range is filled
+void unmarked_construct_after_fill() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 4, 0);
+  for (int &x : a)
     std::construct_at(&x, 1); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
+}
+
+// A second construction through the unmarked loop variable is rejected
+void unmarked_construct_twice() {
+  int a [[uninit]] [4];
+  for (int &x : a) {
+    std::construct_at(&x, 1);
+    std::construct_at(&x, 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
+  }
+}
+
+// An unrecognized loop constructing through an unmarked loop variable is
+// rejected at its range and at the construction
+void unmarked_construct_unrecognized(bool c) {
+  int a [[uninit]] [4];
+  for (int &x : a) { // expected-error {{reference to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
+    if (c)
+      continue;
+    std::construct_at(&x, 1); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
+  }
 }

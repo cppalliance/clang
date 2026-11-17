@@ -604,6 +604,15 @@ int nested_three() {
   return m[1][2][3];
 }
 
+// R3:198-203, R3:158: a range-for constructing each row of a std::array of
+// std::array through an unmarked loop variable
+int arr_of_arr() {
+  std::array<std::array<int, 2>, 2> m [[uninit]];
+  for (auto &row : m)
+    std::ranges::uninitialized_fill(row, 0);
+  return m[1][1];
+}
+
 // R3:198: a range-for whose body initializes each row whole
 int row_memset() {
   int m [[uninit]] [3][4];
