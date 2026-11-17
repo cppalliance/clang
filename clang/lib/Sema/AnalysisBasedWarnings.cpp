@@ -3567,7 +3567,7 @@ struct BindingLeaf {
   /// A marked target's leaf a range construction begins at: the elements
   /// [first, second) of Entity's referent the range covers (rangeElements),
   /// by which the construction is judged when each has an Element entity
-  /// (judgeBindingSite).
+  /// and none may be written or constructed (judgeBindingSite).
   std::optional<std::pair<uint32_t, uint32_t>> Covers;
 };
 
@@ -4209,8 +4209,8 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
       }))
     return;
   // A range construction whose every leaf covers elements that each have an
-  // Element entity is judged by those elements alone: none may be
-  // initialized or constructed (P4222R2 §4.6).
+  // Element entity is judged by those elements alone: none may be written or
+  // constructed (P4222R2 §4.6).
   auto ElementsUnconstructed = [&] {
     return Site.Constructs &&
            llvm::all_of(Site.Leaves, [&](const BindingLeaf &L) {
@@ -4222,7 +4222,7 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
                return false;
              for (uint32_t I = L.Covers->first; I != L.Covers->second; ++I) {
                std::optional<unsigned> E = Storage.elementEntity(*R, I);
-               if (!E || St.has(*E, FlowState::Must) ||
+               if (!E || St.has(*E, FlowState::May) ||
                    St.has(*E, FlowState::Constructed))
                  return false;
              }

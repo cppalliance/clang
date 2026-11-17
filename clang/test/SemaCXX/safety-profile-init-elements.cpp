@@ -554,6 +554,14 @@ void overlap() {
   std::uninitialized_fill(a + 2, a + 4, 0); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
+// R3:591: a fill after a construction at a variable index may construct an
+// element twice
+void after_variable_ctor(int i) {
+  int a [[uninit]] [4];
+  std::construct_at(&a[i], 1);
+  std::uninitialized_fill(a, a + 2, 0); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
 // R3:482: an element a counted prefix fill covers is initialized
 int prefix_fill_read_in() {
   int a [[uninit]] [4];

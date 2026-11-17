@@ -1672,9 +1672,9 @@ Such a range names its storage for the pre-pass, and an interval of at most
 16 elements its indices.  An element-assigning row over a shorter interval
 whose every element has an element entity credits those elements alone.  A
 construction over an interval whose every element has an element entity
-(``BindingLeaf::Covers``) is judged by those elements alone, rejected when
-one is initialized or may be constructed, so fills of disjoint parts of an
-array are accepted in either order.  A read or an
+(``BindingLeaf::Covers``) is judged by those elements alone when none may be
+written or constructed, so fills of disjoint parts of an array are accepted
+in either order; otherwise by its storage.  A read or an
 unmarked binding of elements at a constant index is initialized where each is
 initialized on every path and the storage has no pending member
 (``leafState``), and otherwise judged as without them: below an owned array
