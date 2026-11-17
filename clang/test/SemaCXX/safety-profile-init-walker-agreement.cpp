@@ -721,11 +721,11 @@ void t3_bind_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill
 void t3_credit_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); std::construct_at(&(*std::span<int>(s.data(), 1).data()), 1); }
 void t3_destroy_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); std::destroy_at(&(*std::span<int>(s.data(), 1).data())); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 // r1, std::array member: r[1]
-int r1_read_before() { std::array<int, 4> r [[uninit]]; return r[1]; } // expected-error {{calling member function 'operator[]' binds its implicit object parameter to uninitialized memory}}
-void r1_store_before() { std::array<int, 4> r [[uninit]]; r[1] = 1; } // expected-error {{calling member function 'operator[]' binds its implicit object parameter to uninitialized memory}}
-void r1_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = &(r[1]); (void)q_; } // expected-error {{calling member function 'operator[]' binds its implicit object parameter to uninitialized memory}}
-void r1_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(&(r[1]), 1); } // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}} expected-error {{calling member function 'operator[]' binds its implicit object parameter to uninitialized memory}}
-void r1_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(&(r[1])); } // expected-error {{calling member function 'operator[]' binds its implicit object parameter to uninitialized memory}}
+int r1_read_before() { std::array<int, 4> r [[uninit]]; return r[1]; } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+void r1_store_before() { std::array<int, 4> r [[uninit]]; r[1] = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void r1_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = &(r[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+void r1_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(&(r[1]), 1); }
+void r1_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(&(r[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int r1_read_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fill(r.begin(), r.end(), 0); return r[1]; }
 void r1_store_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fill(r.begin(), r.end(), 0); r[1] = 1; }
 void r1_bind_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fill(r.begin(), r.end(), 0); int *q_ = &(r[1]); (void)q_; }

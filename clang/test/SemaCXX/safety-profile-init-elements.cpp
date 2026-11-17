@@ -4,6 +4,10 @@
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/local.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/local.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/local.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/std-array.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/std-array.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/std-array.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/std-array.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/members.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/members.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/members.cpp
@@ -123,6 +127,27 @@ public:
   constexpr pointer data() const noexcept;
   constexpr iterator begin() const noexcept;
   constexpr iterator end() const noexcept;
+};
+} // namespace std
+
+//--- sys/array
+// The shapes of libstdc++ 15's <array>.
+#pragma once
+#include <iterator>
+namespace std {
+template <class T, size_t N> struct array {
+  T _M_elems[N];
+  using value_type = T;
+  using iterator = T *;
+  constexpr iterator begin() noexcept;
+  constexpr iterator end() noexcept;
+  constexpr size_t size() const noexcept;
+  constexpr T &operator[](size_t n) noexcept;
+  constexpr const T &operator[](size_t n) const noexcept;
+  constexpr T &at(size_t n);
+  constexpr T &front() noexcept;
+  constexpr T &back() noexcept;
+  constexpr T *data() noexcept;
 };
 } // namespace std
 
@@ -432,3 +457,84 @@ int sparse() {
   std::construct_at(&m[10][20], 5);
   return m[10][20];
 }
+
+//--- std-array.cpp
+// no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
+[[profiles::enforce(std::init)]];
+
+#include <array>
+#include <memory>
+
+#ifdef LEADING_ERROR
+int leading_unrelated_error = undeclared_identifier;
+// expected-error@-1 {{use of undeclared identifier 'undeclared_identifier'}}
+// no-profiles-error@-2 {{use of undeclared identifier 'undeclared_identifier'}}
+#endif
+
+struct D {
+  int v;
+};
+
+// R3:587: operator[] designates an element of a std::array
+int k_ctor_read() {
+  std::array<int, 4> a [[uninit]];
+  std::construct_at(&a[2], 10);
+  return a[2];
+}
+
+// R3:587: data() + K designates the element operator[] reads
+int k_ctor_data() {
+  std::array<int, 4> a [[uninit]];
+  std::construct_at(a.data() + 2, 10);
+  return a[2];
+}
+
+// R3:587: at() designates an element too
+int std_array_at() {
+  std::array<int, 4> a [[uninit]];
+  std::construct_at(&a.at(1), 1);
+  return a.at(1);
+}
+
+// R3:352: another element stays uninitialized
+int k_ctor_read_other() {
+  std::array<int, 4> a [[uninit]];
+  std::construct_at(&a[2], 10);
+  return a[1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:590: a variable index may name another element
+int k_ctor_read_var(int i) {
+  std::array<int, 4> a [[uninit]];
+  std::construct_at(&a[2], 10);
+  return a[i]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:579: elements of a class type constructed one by one
+int class_elems() {
+  std::array<D, 2> a [[uninit]];
+  std::construct_at(a.data(), D{1});
+  std::construct_at(a.data() + 1, D{2});
+  return a[0].v + a[1].v;
+}
+
+// R3:587: an element of a std::array a marked pointer refers to is part of
+// its start object
+int through_pointer(std::array<int, 4> *pa [[ref_to_uninit]]) {
+  std::construct_at(pa);
+  return (*pa)[1] + pa->at(2);
+}
+
+// R3:587: an element of a std::array a marked reference refers to
+int through_reference(std::array<int, 4> &r [[ref_to_uninit]]) {
+  std::construct_at(&r[1], 1);
+  return r[1] + r[2]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:1033: a default member initializer reads the element before any
+// constructor body
+struct Defaulted {
+  std::array<int, 4> arr [[uninit]];
+  int v = arr[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+  Defaulted() {}
+};

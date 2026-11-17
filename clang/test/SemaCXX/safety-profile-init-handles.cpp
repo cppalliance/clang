@@ -1256,7 +1256,7 @@ int array_address_read() {
 int array_partial() {
   std::array<int, 4> a [[uninit]];
   std::construct_at(a.data(), 1);
-  return a[3]; // expected-error {{calling member function 'operator[]' binds its implicit object parameter to uninitialized memory under profile 'std::init'}}
+  return a[3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
 }
 
 // Called through a pointer, a std::array's address members designate what
@@ -1272,7 +1272,7 @@ int array_unfilled() {
   std::array<int, 4> a [[uninit]];
   int *p = a.data(); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
   (void)p;
-  return a[0]; // expected-error {{calling member function 'operator[]' binds its implicit object parameter to uninitialized memory under profile 'std::init'}}
+  return a[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
 }
 
 // A std::array's size, max_size, and empty read no element, and its reverse
@@ -1296,7 +1296,7 @@ std::size_t array_observers_through_pointer(
 int array_reverse_fill() {
   std::array<int, 4> a [[uninit]];
   std::uninitialized_fill(a.rbegin(), a.rend(), 0);
-  return a[0]; // expected-error {{calling member function 'operator[]' binds its implicit object parameter to uninitialized memory under profile 'std::init'}}
+  return a[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory under profile 'std::init'}}
 }
 
 // Swapping or comparing std::arrays reads their elements

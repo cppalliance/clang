@@ -2568,21 +2568,16 @@ struct TrackedStorage {
                              bool RawExempt = false,
                              bool Elements = false) const;
 
-  /// The element a binding or argument leaf names (resolveFlowLeaf with
-  /// Elements), the element pointer arithmetic or an offsetting Derive call
-  /// (std::next) points to included.
+  /// The element a binding or argument leaf names (resolve with Elements):
+  /// as a pointer value, the element it points to -- a decayed array's or a
+  /// std::array's data() its first, pointer arithmetic or std::next an
+  /// offset one.
   Resolution resolveElementLeaf(const SemaProfiles::ShapeLeaf &Leaf,
                                 bool AsPointerValue) const {
-    const Expr *E = SemaProfiles::ignoreTransparentCasts(Leaf.E, Leaf.Arms);
-    bool Partial = false;
-    const auto *CE = dyn_cast<CallExpr>(E);
-    if (AsPointerValue &&
-        (SemaProfiles::pointerArithmeticBase(E) ||
-         (CE && SemaProfiles::derivedArgument(CE, Partial) && Partial)))
-      return resolve({E, Leaf.Arms}, QualType(), /*RawExempt=*/false,
-                     /*Pointee=*/true, /*Elements=*/true);
-    return resolveFlowLeaf(Leaf, AsPointerValue, QualType(),
-                           /*RawExempt=*/false, /*Elements=*/true);
+    return resolve({SemaProfiles::ignoreTransparentCasts(Leaf.E, Leaf.Arms),
+                    Leaf.Arms, Leaf.OuterBases},
+                   QualType(), /*RawExempt=*/false, AsPointerValue,
+                   /*Elements=*/true);
   }
 
   /// \p R, the resolution of the glvalue leaf \p Leaf of a range, as the
@@ -2950,14 +2945,16 @@ TrackedStorage::resolve(const SemaProfiles::ShapeLeaf &Leaf,
   };
   // An element of what the marked pointer whose referent is entity \p Idx
   // points to, with \p Elements: its start object, resolved as *p (p[0] is
-  // *p), or another element (Resolution::PointerElement).
+  // *p), an element of the start object, a subobject of it ((*pa)[1] of a
+  // pointer to an array), or another element (Resolution::PointerElement).
   auto ResolvePointerElement = [&](unsigned Idx) {
     R.Entity = Idx;
     SetElement(0);
-    if (R.ElementIndex == 0u && R.ElementExact &&
-        R.ElementSpan == spanOf(Entities[Idx].Type)) {
-      R.Subobject = DesignatesPart(Idx);
-      R.AtStart = true;
+    std::optional<uint64_t> Span = spanOf(Entities[Idx].Type);
+    if (R.ElementIndex && R.ElementExact && Span &&
+        *R.ElementIndex + R.ElementSpan <= *Span) {
+      R.AtStart = *R.ElementIndex == 0;
+      R.Subobject = R.ElementSpan != *Span || DesignatesPart(Idx);
       return;
     }
     R.Subobject = R.PointerElement = true;
@@ -5620,9 +5617,9 @@ bool ArgumentEffects::resolveArg(const Expr *Arg, QualType ParamTy,
               /*Elements=*/true);
           ER.Element)
         L.Container = ER.Entity;
-    // An element of what a marked pointer, reference, or handle refers to
-    // resolves only as an element.
-    if (!L.ElementAt && (L.Element || !L.R.Entity))
+    // A pointer value points to an element, and an element of what a marked
+    // pointer, reference, or handle refers to resolves only as an element.
+    if (!L.ElementAt && (AsPointerValue || L.Element || !L.R.Entity))
       L.ElementAt =
           elementPositionOf(Storage.resolveElementLeaf(Leaf, AsPointerValue));
     if (L.Tracked && Use == SemaProfiles::FlowLeafUse::MarkedTarget &&
@@ -8027,6 +8024,7 @@ static void extractStdInitEvents(
         } else if (ObjectMethod && Object &&
                    !SemaProfiles::isStdArrayAddressMember(ObjectMethod) &&
                    !SemaProfiles::isStdArrayObservingMember(ObjectMethod) &&
+                   !SemaProfiles::isStdArrayIndexMember(ObjectMethod) &&
                    !SemaProfiles::isStdArrayScalarFill(ObjectMethod)) {
           QualType OT = Object->getType();
           QualType T =

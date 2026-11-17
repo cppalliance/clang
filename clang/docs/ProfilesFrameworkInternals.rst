@@ -1128,9 +1128,12 @@ called through a pointer they designate its referent instead -- while
 ``designationCovers`` counts a ``std::array`` by its elements, so an ``int``
 credit covers a ``std::array<int, 4>``.  Its ``size``, ``max_size``, and
 ``empty`` (``isStdArrayObservingMember``) read no element and are exempt from
-the object-argument rule too.  Its element members (``operator[]``, ``at``,
-``front``, ``back``; ``isStdArrayElementMember``) bind the array on every
-path, as a built-in array's element read is judged.
+the object-argument rule too, and so are its ``operator[]`` and ``at``
+(``isStdArrayIndexMember``), an element step of the shape walk as a
+subscript is (``a[2]`` is ``a.data()[2]``): a read of the result is an
+element read, and ``&a[2]`` designates the element.  Its ``front`` and
+``back`` (``isStdArrayElementMember``) bind the array on every path, as a
+built-in array's element read is judged.
 
 A handle is reseated by a one-parameter ``operator=`` whose source is a class
 object, as an operator or called by name, and an owner also by ``reset`` with
@@ -1903,9 +1906,6 @@ Deliberate Strictnesses
   pointer-to-data-member step on the current object (``&(this->*pm).d``) is
   judged by its form, so it is rejected even after the member is constructed,
   while a read through the step is flow-judged.
-- ``std::construct_at(&r[1], v)`` on a ``std::array`` that is not yet filled is
-  rejected as a member call (``operator[]``) on uninitialized storage and
-  again as a marked binding to initialized memory.
 - A ``[[must_init]]`` parameter, and a marked parameter of a ``[[now_init]]``
   function, is obligated on every path that returns, a path that tests it for
   null included: after ``if (!p) return;`` the storage is uninitialized on the

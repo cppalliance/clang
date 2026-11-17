@@ -3191,6 +3191,34 @@ bool SemaProfiles::isStdArrayElementMember(const CXXMethodDecl *MD) {
                             MD->getName());
 }
 
+bool SemaProfiles::isStdArrayIndexMember(const CXXMethodDecl *MD) {
+  return isStdArrayClass(MD->getParent()) &&
+         (MD->getOverloadedOperator() == OO_Subscript ||
+          (MD->getIdentifier() && MD->getName() == "at"));
+}
+
+/// For a call \p E to a std::array's operator[] or at
+/// (SemaProfiles::isStdArrayIndexMember), the object -- or for an arrow
+/// call, the pointer to it -- and in \p Index the index argument; null
+/// otherwise.
+static const Expr *stdArrayIndexObject(const Expr *E, const Expr *&Index) {
+  const auto *CE = dyn_cast<CallExpr>(E);
+  const auto *MD =
+      CE ? dyn_cast_or_null<CXXMethodDecl>(CE->getDirectCallee()) : nullptr;
+  if (!MD || MD->isStatic() || !SemaProfiles::isStdArrayIndexMember(MD))
+    return nullptr;
+  if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(CE)) {
+    if (MCE->getNumArgs() != 1)
+      return nullptr;
+    Index = MCE->getArg(0);
+    return MCE->getImplicitObjectArgument();
+  }
+  if (!isa<CXXOperatorCallExpr>(CE) || CE->getNumArgs() != 2)
+    return nullptr;
+  Index = CE->getArg(1);
+  return CE->getArg(0);
+}
+
 const Expr *SemaProfiles::rangeForRangeInit(const VarDecl *LoopVar,
                                             const Expr *Init) {
   if (!Init && LoopVar)
@@ -4194,6 +4222,16 @@ static UninitStorage glvalueDenotesUninitStorage(ASTContext &Ctx, const Expr *E,
                : glvalueDenotesUninitStorage(
                      Ctx, BO->getLHS(),
                      Opts.withoutTopLevelDrop().withoutMarkerTrust());
+  // A std::array's operator[] or at names an element of its object, a
+  // subobject below a further step, as a member access does
+  // (stdArrayIndexObject).
+  if (const Expr *Index; const Expr *Obj = stdArrayIndexObject(E, Index))
+    return Obj->getType()->isPointerType()
+               ? pointerRefersToUninitStorage(
+                     Ctx, ignorePointerArithmetic(Obj),
+                     Opts.withoutTopLevelDrop().withoutMarkerTrust())
+               : glvalueDenotesUninitStorage(
+                     Ctx, Obj, Opts.withoutTopLevelDrop().withoutMarkerTrust());
   // A call to a [[ref_to_uninit]]-returning reference function: the referent
   // it returns is uninitialized.
   if (const auto *CE = dyn_cast<CallExpr>(E))
@@ -5101,6 +5139,22 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
     if (const auto *UO = dyn_cast<UnaryOperator>(Cur);
         UO && UO->getOpcode() == UO_Deref) {
       if (StepThroughPointer(UO->getSubExpr()))
+        continue;
+      break;
+    }
+    // a[K], a.at(K), pa->at(K): an element of a std::array, as data()[K].
+    const Expr *Index;
+    if (const Expr *Obj = stdArrayIndexObject(Cur, Index)) {
+      S.Subscript = true;
+      const auto *Lit = dyn_cast<IntegerLiteral>(Index->IgnoreParenImpCasts());
+      S.OffsetElement |= !Lit || !Lit->getValue().isZero();
+      NamedBelowElement = LeafFirst.size();
+      ElementStep(Index, 0, Cur->getType());
+      if (!Obj->getType()->isPointerType()) {
+        Cur = peelBaseCasts(Obj, Bases(), Arms);
+        continue;
+      }
+      if (StepThroughPointer(Obj))
         continue;
       break;
     }
@@ -6336,10 +6390,11 @@ void SemaProfiles::checkInitProfileObjectArgument(const Expr *Object,
   // argument for static call operators all the same, so skip them here.
   if (Method->isStatic())
     return;
-  // A std::array's address and observing members read no element, and its
-  // scalar fill assigns every element.
+  // A std::array's address and observing members read no element, its
+  // operator[] and at designate one, and its scalar fill assigns every
+  // element.
   if (isStdArrayAddressMember(Method) || isStdArrayObservingMember(Method) ||
-      isStdArrayScalarFill(Method))
+      isStdArrayIndexMember(Method) || isStdArrayScalarFill(Method))
     return;
   // An arrow call's object argument arrives as the pointer expression, a dot
   // call's as the object glvalue; the implicit object parameter's type is the
@@ -6423,6 +6478,13 @@ static bool isMemberChainOfUninitObject(const Expr *E) {
         return false;
       continue;
     }
+    // a[i] and a.at(i) on a std::array glvalue too.
+    if (const Expr *Index; const Expr *Obj = stdArrayIndexObject(E, Index)) {
+      if (Obj->getType()->isPointerType())
+        return false;
+      E = Obj->IgnoreParenImpCasts();
+      continue;
+    }
     break;
   }
   const auto *DRE = dyn_cast<DeclRefExpr>(E);
@@ -6461,6 +6523,10 @@ static bool uninitWriteChainSeesMarker(const Expr *E) {
     }
     if (const Expr *Ptr = SemaProfiles::pointerArithmeticBase(E)) {
       E = Ptr;
+      continue;
+    }
+    if (const Expr *Index; const Expr *Obj = stdArrayIndexObject(E, Index)) {
+      E = Obj;
       continue;
     }
     if (const auto *CE = dyn_cast<CallExpr>(E)) {
@@ -6863,6 +6929,8 @@ static const Expr *shapeChainOperand(const Expr *E) {
   if (const auto *CE = dyn_cast<CallExpr>(E)) {
     bool PastStart;
     if (const Expr *Arr = SemaProfiles::stdArrayAddressObject(CE, PastStart))
+      return Arr;
+    if (const Expr *Index; const Expr *Arr = stdArrayIndexObject(CE, Index))
       return Arr;
     if (const Expr *Arg = SemaProfiles::derivedArgument(CE, PastStart))
       return Arg;

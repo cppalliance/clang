@@ -488,9 +488,14 @@ public:
   /// storage is no object-argument violation.
   static bool isStdArrayObservingMember(const CXXMethodDecl *MD);
   /// True if \p MD is a member of a std::array specialization that names an
-  /// element -- operator[], at, front, or back: its call reads the array as a
-  /// built-in array's element access does, on every path.
+  /// element -- operator[], at, front, or back: a call to front or back reads
+  /// the array as a built-in array's element access does, on every path
+  /// (operator[] and at designate their element; isStdArrayIndexMember).
   static bool isStdArrayElementMember(const CXXMethodDecl *MD);
+  /// True if \p MD is a std::array specialization's operator[] or at: its
+  /// call designates the element at its index (flowLeafShape), which is no
+  /// object-argument violation on uninitialized storage.
+  static bool isStdArrayIndexMember(const CXXMethodDecl *MD);
   /// True if \p MD is the fill member of a std::array specialization whose
   /// value type is scalar: a call to one assigns every element, which
   /// initializes the array whole whatever its state.

@@ -1508,13 +1508,15 @@ first element -- called through a pointer, the elements of what it points
 to -- so ``std::uninitialized_fill(a.begin(), a.end(), 0)`` and
 ``std::ranges::uninitialized_fill(a, 0)`` initialize an ``[[uninit]]``
 ``std::array`` whole (§5.5), and ``*a.data()`` then reads it as ``*arr``
-does, while ``a[0]`` before that is a member call on uninitialized storage.
-Its ``rbegin``, ``rend``, ``crbegin``, and ``crend`` are accepted the same
-way and designate its elements from past their start, so a fill through them
-initializes no element; its ``size``, ``max_size``, and ``empty`` read no
-element and are accepted in any state.
-Its ``operator[]``, ``at``, ``front``, and ``back`` read the array as
-``arr[i]`` does: it must be initialized on every path.
+does.  Its ``rbegin``, ``rend``, ``crbegin``, and ``crend`` are accepted the
+same way and designate its elements from past their start, so a fill through
+them initializes no element; its ``size``, ``max_size``, and ``empty`` read
+no element and are accepted in any state.  Its ``operator[]`` and ``at``
+designate the element at their index as ``arr[i]`` does: ``a[2]`` and
+``a.at(2)`` are read as an element of an ``[[uninit]]`` array, initialized
+after ``std::construct_at(&a[2], v)`` (§4.6) or once the whole array is.  Its
+``front`` and ``back`` read the array as a whole: it must be initialized on
+every path.
 
 A ``std::uninitialized_*`` call, ``std::destroy`` and ``std::destroy_n``, and
 their ``std::ranges`` objects take a class-type iterator or range, and a
