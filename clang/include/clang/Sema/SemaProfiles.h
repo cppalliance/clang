@@ -696,7 +696,8 @@ public:
   /// \p CurContext analyzes (flowAnalysisOwner) whose lifetime the flow
   /// analysis tracks for a marked target or a destroy of a leaf of shape
   /// \p Shape: the variable at the bottom of the shape, reached through
-  /// field steps alone, unless it is a reference, not of automatic storage,
+  /// field steps alone, or, for an array, through element steps at a
+  /// constant index alone, unless it is a reference, not of automatic storage,
   /// implicit, an init-capture, a decomposition, a __block variable, of union
   /// type or raw storage (isRawStorageType), marked [[uninit]] or
   /// [[ref_to_uninit]], or of a class with tracked members

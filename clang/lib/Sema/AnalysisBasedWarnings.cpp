@@ -2409,9 +2409,10 @@ struct TrackedStorage {
 
   /// The storage entity that gets the Element entities of what a leaf
   /// resolving to entity \p Idx names (collectElementDesignations): an
-  /// [[uninit]] local, a constructor's member tracked whole, the referent of
-  /// a marked pointer, reference, handle, or pointer member, a construction
-  /// alias's, or, for an obligated parameter's Pointee, its ParamReferent.
+  /// [[uninit]] or lifecycle local, a constructor's member tracked whole, the
+  /// referent of a marked pointer, reference, handle, or pointer member, a
+  /// construction alias's, or, for an obligated parameter's Pointee, its
+  /// ParamReferent.
   std::optional<unsigned> elementStorage(unsigned Idx) const {
     for (const EntryTarget &T : EntryTargets)
       if (T.Pointee == Idx)
@@ -2423,7 +2424,7 @@ struct TrackedStorage {
         return std::nullopt;
       [[fallthrough]];
     case TrackedEntity::Kind::WholeLocal:
-      if (E.Lifecycle)
+      if (E.Lifecycle && E.K != TrackedEntity::Kind::WholeLocal)
         return std::nullopt;
       [[fallthrough]];
     case TrackedEntity::Kind::Pointee:
@@ -4173,8 +4174,9 @@ static LeafState leafState(const BindingLeaf &L, const FlowState &St,
   if (L.WholeLeaf) {
     for (unsigned I = E.Subs.first; I != E.Subs.second; ++I)
       S = Worse(S, StateOf(I));
-    // Dense storage named whole is as initialized as its worst element.
-    if (E.Dense)
+    // Dense storage named whole is as initialized as its worst element; a
+    // lifecycle array, live from its declaration, by its own state.
+    if (E.Dense && !E.Lifecycle)
       for (unsigned I = E.Elems.first; I != E.Elems.second; ++I)
         S = Worse(S, StateOf(I));
   } else if (std::optional<unsigned> Sub = Storage.subEntity(*R, L.Sub)) {
@@ -8263,6 +8265,12 @@ static void extractStdInitEvents(
                 Life.Entity = R.Entity;
                 Life.WholeLeaf = !R.Subobject;
                 Life.Sub = R.Sub;
+                // A read of an element at a constant index of a lifecycle
+                // array is judged by that element.
+                if (!IsWrite) {
+                  Life.ElementIndex = R.ElementIndex;
+                  Life.ElementSpan = R.ElementSpan;
+                }
                 Site.Leaves.push_back(Life);
                 AnyCurrentObject = true;
               }

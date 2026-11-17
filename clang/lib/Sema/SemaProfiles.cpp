@@ -6176,7 +6176,13 @@ SemaProfiles::lifecycleLocal(const FlowLeafShape &Shape,
                              const DeclContext *CurContext) const {
   const VarDecl *V = Shape.Local;
   if (!V || Shape.IsThis || Shape.ThroughPointer || Shape.ThroughHandle ||
-      Shape.Subscript || !Shape.PointerMembers.empty())
+      !Shape.PointerMembers.empty())
+    return nullptr;
+  // An element of a local array at a constant index names the array; one at
+  // a variable index, or a member below an element, names nothing.
+  if (Shape.Subscript && (!Shape.ElementIndex || Shape.ElementFreePrefix != 0 ||
+                          !Shape.Members.empty() || !Shape.LeafBases.empty() ||
+                          !holdsOwnElements(V->getType())))
     return nullptr;
   if (!V->hasLocalStorage() || V->isImplicit() || V->isInitCapture() ||
       isa<DecompositionDecl>(V) || V->isInvalidDecl() ||

@@ -1323,8 +1323,12 @@ block's own locals and parameters have such a lifetime in its body; a variable
 it captures is judged by form there.  References, ``static``,
 ``thread_local``, and ``__block`` variables, structured bindings, marked
 variables, and variables of union type, of raw storage, or of a class with
-``[[uninit]]`` members have none, and an element (``&a[1]``) is judged by
-form.  A variable of a class with ``[[uninit]]`` members is tracked
+``[[uninit]]`` members have none.  An element of a local array at a constant
+index (``&a[1]``) has such a lifetime of its own, the array's at its
+declaration: a second destroy of it, a read of it after a destroy, and the
+array's scope exit after one are rejected, while destroying and then
+reconstructing it is accepted; one at a variable index (``&a[i]``) is judged
+by form.  A variable of a class with ``[[uninit]]`` members is tracked
 through those members instead: destroying it whole a second time is rejected.
 A range argument (``std::ranges::destroy(r)``, a ``std::ranges`` uninitialized
 algorithm's range, a range a handle is built over) names its elements, so it

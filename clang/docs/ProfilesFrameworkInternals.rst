@@ -1416,9 +1416,13 @@ it but a local's plain read whole (the uninitialized-values analysis's), and
 at every store below it, through a lifecycle leaf the engine adds although the
 predicate did not defer that site: the parse-time funnel judged it by form,
 which never rejects live storage there, so no verdict repeats; a marked
-target the predicate leaves to the form (an element of a local array) keeps
-the form's verdict.  A store naming a scalar one whole initializes it.  A
-destructor's member teardown (``CFGMemberDtor``) destroys a lifecycle member
+target the predicate leaves to the form (an element of a local array at a
+variable index) keeps the form's verdict.  A lifecycle local array a leaf
+names at a constant index gets element entities as an ``[[uninit]]`` one
+does: a read of an element is judged by it, while a whole use is judged by
+the array's own state, live from its declaration.  A store naming a scalar
+lifecycle entity whole initializes it.  A destructor's member teardown
+(``CFGMemberDtor``) destroys a lifecycle member
 and a tracked whole ``[[uninit]]`` member of a type with a non-trivial
 destructor, and a lifecycle local's scope exit (``CFGAutomaticObjDtor``) the
 local, each judged for ``double_destroy`` only
@@ -1893,8 +1897,8 @@ Deliberate Strictnesses
   ``std::byte``, ``char``, or ``unsigned char``, or a class of only such
   arrays), where it begins a new object that may be destroyed again, though
   its bytes stay uninitialized for a read.  An element of a local array
-  without a marker is judged by form, which takes it as live, so constructing
-  one after a whole destroy is rejected.
+  without a marker at a variable index is judged by form, which takes it as
+  live, so constructing one after a whole destroy is rejected.
 - Member-wise initialization of a class-type referent through
   ``[[ref_to_uninit]]`` is rejected even for trivially-copyable referents
   (``ptr->x = 5``): below a member step only whole-object ``construct_at``
@@ -2408,12 +2412,15 @@ Missed Diagnostics
   reject a legal combination.
 - A second destroy of storage that is not flow-tracked -- a ``static``,
   ``thread_local``, or ``__block`` variable, raw storage, a union member or a
-  variable of union type, an element of a local array, a member of a local
-  with tracked members or of another object's marked pointer member's
-  referent, a member the body names in no lifecycle leaf, the referent of a
-  reference or of an unmarked pointer that is not a construction alias, the
-  referent of another object's marked pointer member -- is not a double
-  destroy.
+  variable of union type, an element of a local array at a variable index, a
+  member of a local with tracked members or of another object's marked pointer
+  member's referent, a member the body names in no lifecycle leaf, the
+  referent of a reference or of an unmarked pointer that is not a construction
+  alias, the referent of another object's marked pointer member -- is not a
+  double destroy.
+- A whole use of a local array without a marker after a destroy of one of its
+  elements -- an unmarked binding of it, ``sink(arr)`` -- is judged by the
+  array's own state, live from its declaration, and accepted.
 - A destroy of tracked storage, a local included, through an unmarked alias
   other than a construction alias -- ``D *p = &d``, a reference
   (``X &r = x; std::destroy_at(&r);``), a by-reference capture, a returned

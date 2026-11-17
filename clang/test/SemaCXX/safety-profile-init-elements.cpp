@@ -36,6 +36,10 @@
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/destroys.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/lifecycle.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/lifecycle.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/lifecycle.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/lifecycle.cpp
 
 // std::init: an element of an array the body names at a constant index has
 // state of its own (ProfilesFramework.rst, "Reads of Uninitialized
@@ -1601,6 +1605,89 @@ void byte_buffer_object() {
   alignas(D) unsigned char buf [[uninit]] [sizeof(D)];
   std::construct_at((D *)buf, D{1});
   std::destroy_at((D *)buf);
+}
+
+//--- lifecycle.cpp
+// no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
+[[profiles::enforce(std::init)]];
+
+#include <memory>
+
+#ifdef LEADING_ERROR
+int leading_unrelated_error = undeclared_identifier;
+// expected-error@-1 {{use of undeclared identifier 'undeclared_identifier'}}
+// no-profiles-error@-2 {{use of undeclared identifier 'undeclared_identifier'}}
+#endif
+
+struct E {
+  int v = 0;
+  ~E();
+};
+void sink(const E *);
+
+// R3:572: an element of a local array destroyed and constructed again
+void replace_one() {
+  E arr[4];
+  std::destroy_at(&arr[1]);
+  std::construct_at(&arr[1], E{});
+}
+
+// R3:572, R3:1094: an element of a local array destroyed twice
+void local_elem_destroy_twice() {
+  E arr[4];
+  std::destroy_at(&arr[1]);
+  std::destroy_at(&arr[1]); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+  std::construct_at(&arr[1], E{});
+}
+
+// R3:572, R3:24: a read of a destroyed element of a local array; another
+// element still holds its object
+int local_elem_read_destroyed() {
+  E arr[4];
+  std::destroy_at(&arr[1]);
+  int r = arr[1].v + arr[0].v; // expected-error {{read of a subobject of uninitialized storage accesses uninitialized memory}}
+  std::construct_at(&arr[1], E{});
+  return r;
+}
+
+// R3:1094: the scope exit destroys again an element destroyed before it
+void local_elem_destroy_exit() {
+  E arr[4]; // expected-note {{'arr' is destroyed at the end of its scope}}
+  std::destroy_at(&arr[1]);
+} // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor}}
+
+// R3:572, R3:1092: every element constructed again after a whole destroy
+// makes the array whole
+void whole_destroy_then_elems() {
+  E arr[4]{};
+  std::destroy(arr, arr + 4);
+  std::construct_at(&arr[0], E{});
+  std::construct_at(&arr[1], E{});
+  std::construct_at(&arr[2], E{});
+  std::construct_at(&arr[3], E{});
+  sink(arr);
+}
+
+// R3:572: a whole use after an element's destroy is judged by the array's
+// own state, live from its declaration
+void whole_use_after_destroy() {
+  E arr[4];
+  std::destroy_at(&arr[1]);
+  sink(arr);
+  std::construct_at(&arr[1], E{});
+}
+
+// R3:572: an element of a local array holds its object until destroyed
+void construct_live_elem() {
+  E arr[4];
+  std::construct_at(&arr[1], E{}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:572: an element at a variable index is judged by form
+void replace_var(int i) {
+  E arr[4];
+  std::destroy_at(&arr[i]);
+  std::construct_at(&arr[i], E{}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
 //--- std-array.cpp
