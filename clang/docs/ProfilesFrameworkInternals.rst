@@ -1606,8 +1606,44 @@ naming several handles leaves each referent unidentified, and a destructor
 call on a handle ends the handle object only.  An implicit local hands out no
 alias.  A
 credit through a handle argument reaches the referent of a ``Handle`` leaf that
-is not ``Partial``.  The remaining blind spots are listed in
-`Known Gaps (std::init)`_.
+is not ``Partial``.
+
+The elements of an array have state of their own where the body names them
+at a *constant index*: element steps directly on the storage -- a subscript,
+pointer arithmetic, an element call of a handle (``s[2]``, ``s.at(2)``,
+``s.front()``), a ``std::array``'s ``begin``, ``data``, or ``end``,
+``std::next`` -- whose indices fold to integer constants, summed in base
+elements of the storage (``m[1][2]`` of ``int m[3][4]`` is 6;
+``FlowLeafShape::ElementIndex``); steps that do not fold, or that convert to
+another element type, are at a *variable index*.  An *element entity*
+(``TrackedEntity::Kind::Element``) is the state of one element of one storage
+entity -- an ``[[uninit]]`` local array or ``std::array``, a constructor's
+member array tracked whole, or the referent of a marked pointer, reference,
+handle, pointer member, obligated parameter, or construction alias -- and
+enters in its storage's state.  One pre-pass (``collectElementDesignations``)
+creates them before the events are extracted: storage gets elements only
+when a lifecycle leaf, or an argument a call initializes, names a constant
+index of it, resolved statically to the leaf's own storage (an obligated
+parameter's ``ParamReferent``), never through ``AliasClasses``.  *Dense*
+storage, of known extent N up to 16, gets all N elements, or none when the
+body's cap of 256 cannot hold them; *sparse* storage -- of unknown extent (a
+marked pointer's, handle's, or pointer member's referent) or larger -- gets
+one per constant index any leaf of the body names there, at most 16, smallest
+first.  Each event has a *position* (``EventPos``), the elements it reaches.
+A credit, store, or construction naming the storage whole reaches the object
+of its entity's type at the storage's start -- every element of an array
+named whole, element 0 of a marked pointer's referent -- a range credit the
+range it proves (``RangeCredit::Whole``) and possibly every element
+otherwise, and one at a constant index the elements it names; one at a
+variable index reaches every element possibly and constructs none.  Any other
+event on the storage -- a kill, a whole destroy, a reset, an escape, a
+reseat, a marked binding's assertion -- reaches every element.  A destroy at
+a constant index ends the elements it names, of a member of one that
+element's initialization, and at a variable index any element possibly
+(``DestroySite::ElementAffected``).  An event through a pointer reaches the
+elements of the storage it refers to there (``referent``): one that storage
+has no element for reaches the storage only.  The remaining blind spots are
+listed in `Known Gaps (std::init)`_.
 
 
 .. _profiles-init-known-gaps:

@@ -1903,7 +1903,10 @@ struct TrackedEntity {
     CurrentObjectBase,
     /// The storage an obligated parameter refers to at the function's entry
     /// (TrackedStorage::EntryTargets).
-    ParamReferent
+    ParamReferent,
+    /// One element of a storage entity at a constant index
+    /// (TrackedStorage::addElements).
+    Element
   };
   Kind K;
   /// The member is tracked as a whole object (member kinds).
@@ -1945,6 +1948,15 @@ struct TrackedEntity {
   /// is never read-tracked, and every binding or access below or naming it is
   /// judged against it, but a plain read of a local whole.
   bool Lifecycle = false;
+  /// An Element: its storage entity, and its index in base elements of the
+  /// storage's type (SemaProfiles::FlowLeafShape::ElementIndex).
+  unsigned Storage = 0;
+  uint32_t Index = 0;
+  /// A storage entity: its Element entities, contiguous and sorted by index,
+  /// and whether they are every element of storage of known extent (dense)
+  /// or the indices the body names (sparse).
+  std::pair<unsigned, unsigned> Elems{0, 0};
+  bool Dense = false;
 
   /// The member a member entity stands for; null otherwise.
   const FieldDecl *field() const {
@@ -2387,6 +2399,56 @@ struct TrackedStorage {
     EntryTargets.push_back({P, Pointee, Idx});
   }
 
+  /// The Element entity of the storage entity \p Storage at the base-element
+  /// index \p Index, if tracked.
+  std::optional<unsigned> elementEntity(unsigned Storage,
+                                        uint64_t Index) const {
+    auto [Begin, End] = Entities[Storage].Elems;
+    const TrackedEntity *First = Entities.begin() + Begin,
+                        *Last = Entities.begin() + End;
+    const TrackedEntity *It = std::lower_bound(
+        First, Last, Index,
+        [](const TrackedEntity &E, uint64_t I) { return E.Index < I; });
+    if (It == Last || It->Index != Index)
+      return std::nullopt;
+    return It - Entities.begin();
+  }
+  /// The base elements of the storage entity \p Storage
+  /// (SemaProfiles::designationExtent of its type); none for storage other
+  /// than an array or a std::array, or a marked pointer's referent, whose
+  /// extent is unknown (TrackedEntity::PointerReferent).
+  std::optional<uint64_t> extentOf(unsigned Storage) const {
+    const TrackedEntity &E = Entities[Storage];
+    if (E.PointerReferent || !SemaProfiles::holdsOwnElements(E.Type))
+      return std::nullopt;
+    return SemaProfiles::designationExtent(Ctx, E.Type);
+  }
+  /// The base elements an object of type \p T spans: one for a type other
+  /// than an array or a std::array, and none for an array of unknown bound.
+  std::optional<uint64_t> spanOf(QualType T) const {
+    if (!SemaProfiles::holdsOwnElements(T))
+      return 1;
+    return SemaProfiles::designationExtent(Ctx, T);
+  }
+  /// Append the Element entities of the storage entity \p Storage at the
+  /// sorted, distinct base-element indices \p Indices, every element of
+  /// storage of known extent when \p Dense.
+  void addElements(unsigned Storage, ArrayRef<uint32_t> Indices, bool Dense) {
+    unsigned Begin = Entities.size();
+    for (uint32_t I : Indices) {
+      TrackedEntity E;
+      E.K = TrackedEntity::Kind::Element;
+      E.Storage = Storage;
+      E.Index = I;
+      E.TrackReads = false;
+      E.Entry = Entities[Storage].Entry;
+      E.Type = Entities[Storage].Type;
+      Entities.push_back(std::move(E));
+    }
+    Entities[Storage].Elems = {Begin, (unsigned)Entities.size()};
+    Entities[Storage].Dense = Dense;
+  }
+
   /// True if entity \p Idx is storage tracked only for its lifetime: a
   /// lifecycle entity (TrackedEntity::Lifecycle) or the current object. A
   /// marked binding naming it asserts nothing of its state, so each later
@@ -2448,6 +2510,21 @@ struct TrackedStorage {
     /// Entity is the handle's or reference's, and the element is judged
     /// against a credit of its whole range (FlowState::WholeRange).
     bool Element = false;
+    /// The leaf names an element of what a marked pointer refers to other than
+    /// its start object (p[2], *(p + i), elem[1]), resolved only on request
+    /// (Elements): Entity is the pointer's, and the element is judged by its
+    /// Element entity alone (TrackedEntity::Kind::Element).
+    bool PointerElement = false;
+    /// The constant base-element index of the element the leaf's element
+    /// steps directly on Entity's storage name, and the base elements that
+    /// element spans (SemaProfiles::FlowLeafShape::ElementIndex); ElementExact
+    /// when the leaf names those elements whole, with no member step or
+    /// derived-to-base conversion below them. VariableIndex when such steps
+    /// have no constant index.
+    std::optional<uint32_t> ElementIndex;
+    uint32_t ElementSpan = 1;
+    bool ElementExact = false;
+    bool VariableIndex = false;
   };
   /// Resolve the glvalue \p E through SemaProfiles::flowLeafShape: a tracked
   /// member of the current object (this->m, m, (*this).m, this->c.m) or of a
@@ -2487,6 +2564,18 @@ struct TrackedStorage {
                              QualType Designated = QualType(),
                              bool RawExempt = false,
                              bool Elements = false) const;
+
+  /// The element a binding or argument leaf names (resolveFlowLeaf with
+  /// Elements), the element pointer arithmetic points to included.
+  Resolution resolveElementLeaf(const SemaProfiles::ShapeLeaf &Leaf,
+                                bool AsPointerValue) const {
+    const Expr *E = SemaProfiles::ignoreTransparentCasts(Leaf.E, Leaf.Arms);
+    if (AsPointerValue && SemaProfiles::pointerArithmeticBase(E))
+      return resolve({E, Leaf.Arms}, QualType(), /*RawExempt=*/false,
+                     /*Pointee=*/true, /*Elements=*/true);
+    return resolveFlowLeaf(Leaf, AsPointerValue, QualType(),
+                           /*RawExempt=*/false, /*Elements=*/true);
+  }
 
   /// \p R, the resolution of the glvalue leaf \p Leaf of a range, as the
   /// range's elements (SemaProfiles::isFlowTrackedRangeLeaf): when the range
@@ -2813,6 +2902,24 @@ TrackedStorage::resolve(const SemaProfiles::ShapeLeaf &Leaf,
   };
   Resolution R;
   R.ViaHandle = Shape->HandleCall;
+  // The element the leaf's element steps name when they apply directly to
+  // the storage R.Entity names, \p Prefix member steps below the chain's
+  // bottom: at a constant index counted in that storage's base elements, or
+  // at a variable one.
+  auto SetElement = [&](unsigned Prefix) {
+    if (!R.Entity || !Shape->Subscript || Shape->ElementFreePrefix != Prefix)
+      return;
+    if (Shape->ElementIndex &&
+        SemaProfiles::designationBaseElement(Entities[*R.Entity].Type) ==
+            Shape->ElementBase) {
+      R.ElementIndex = *Shape->ElementIndex;
+      R.ElementSpan = Shape->ElementSpan;
+      R.ElementExact =
+          Shape->Members.size() == Prefix && Shape->LeafBases.empty();
+    } else {
+      R.VariableIndex = true;
+    }
+  };
   // The member entity of the object with entity range \p Range and class
   // \p RD whose path the leaf's steps start with
   // (SemaProfiles::matchFlowTrackedMember); storage below it is a subobject.
@@ -2830,7 +2937,23 @@ TrackedStorage::resolve(const SemaProfiles::ShapeLeaf &Leaf,
     R.Subobject = Shape->Members.size() > M->Length || Shape->Subscript ||
                   DesignatesPart(Idx);
     R.AtStart = Shape->Members.size() == M->Length && !Shape->OffsetElement;
+    SetElement(M->Length);
     return true;
+  };
+  // An element of what the marked pointer whose referent is entity \p Idx
+  // points to, with \p Elements: its start object, resolved as *p (p[0] is
+  // *p), or another element (Resolution::PointerElement).
+  auto ResolvePointerElement = [&](unsigned Idx) {
+    R.Entity = Idx;
+    SetElement(0);
+    if (R.ElementIndex == 0u && R.ElementExact &&
+        R.ElementSpan == spanOf(Entities[Idx].Type)) {
+      R.Subobject = DesignatesPart(Idx);
+      R.AtStart = true;
+      return;
+    }
+    R.Subobject = R.PointerElement = true;
+    R.AtStart = false;
   };
   // The first pointer-to-data-member step, if any.
   ArrayRef<MemberStep> Steps = Shape->Members;
@@ -2850,11 +2973,13 @@ TrackedStorage::resolve(const SemaProfiles::ShapeLeaf &Leaf,
   };
   if (Shape->IsThis && !Shape->PointerMembers.empty()) {
     // *elem, elem->m: a marked pointer member's referent or a subobject of
-    // it; never an element.
-    if (Shape->Subscript)
+    // it; an element (elem[1]) only with \p Elements.
+    if (Shape->Subscript && !Elements)
       return {};
-    if (std::optional<unsigned> Idx =
-            memberPointerRoot(Shape->PointerMembers)) {
+    if (std::optional<unsigned> Idx = memberPointerRoot(Shape->PointerMembers);
+        Idx && Shape->Subscript) {
+      ResolvePointerElement(*Idx);
+    } else if (Idx) {
       R.Entity = Idx;
       R.Subobject = !Steps.empty() || DesignatesPart(*Idx);
       R.Sub = subKey(*Idx, *Shape);
@@ -2890,6 +3015,7 @@ TrackedStorage::resolve(const SemaProfiles::ShapeLeaf &Leaf,
           Steps.size() > 1 || Shape->Subscript || DesignatesPart(*Idx);
       R.Sub = subKey(*Idx, *Shape, /*Skip=*/1);
       R.AtStart = Steps.size() == 1 && !Shape->OffsetElement;
+      SetElement(1);
       return R;
     }
     // An access at any depth below the step may reach any of them.
@@ -2909,6 +3035,7 @@ TrackedStorage::resolve(const SemaProfiles::ShapeLeaf &Leaf,
         R.Entity = Idx;
         R.Subobject = R.Element = true;
         R.AtStart = false;
+        SetElement(0);
         return R;
       }
       R.Entity = Idx;
@@ -2918,11 +3045,15 @@ TrackedStorage::resolve(const SemaProfiles::ShapeLeaf &Leaf,
     }
     return R;
   }
-  // *p, p->m: a marked pointer's referent or a subobject of it.
+  // *p, p->m: a marked pointer's referent or a subobject of it; an element
+  // (p[2], *(p + i)) only with \p Elements.
   if (Shape->ThroughPointer) {
-    if (Shape->Subscript)
+    if (Shape->Subscript && !Elements)
       return {};
-    if (std::optional<unsigned> Idx = markedPointerObject(V)) {
+    if (std::optional<unsigned> Idx = markedPointerObject(V);
+        Idx && Shape->Subscript) {
+      ResolvePointerElement(*Idx);
+    } else if (Idx) {
       R.Entity = Idx;
       R.Subobject = !Shape->Members.empty() || DesignatesPart(*Idx);
       R.Sub = subKey(*Idx, *Shape);
@@ -2940,12 +3071,14 @@ TrackedStorage::resolve(const SemaProfiles::ShapeLeaf &Leaf,
                     DesignatesPart(It->second);
       R.Sub = subKey(It->second, *Shape);
       R.AtStart = Shape->Members.empty() && !Shape->OffsetElement;
+      SetElement(0);
     } else if (Ent.K == TrackedEntity::Kind::Pointee &&
                V->getType()->isReferenceType() && Shape->Subscript &&
                Elements) {
       R.Entity = It->second;
       R.Subobject = R.Element = true;
       R.AtStart = false;
+      SetElement(0);
     } else if (Ent.K == TrackedEntity::Kind::Pointee &&
                V->getType()->isReferenceType() && !Shape->Subscript) {
       R.Entity = It->second;
@@ -3267,6 +3400,30 @@ enum class RangeCredit : uint8_t {
   /// The whole range, provably (FlowState::WholeRange).
   Whole
 };
+/// The elements of the storage an event names that it reaches
+/// (DefAssignEvent::Pos; ProfilesFrameworkInternals.rst, "Flow-Tracked
+/// Storage (std::init)").
+enum class EventPos : uint8_t {
+  /// The storage named whole: a credit, store, or construction reaches the
+  /// elements of the object of the event entity's type at the storage's start
+  /// -- every element of an array named whole, the start object of a marked
+  /// pointer's or handle's referent -- a range credit the range it proves,
+  /// and any other event every element.
+  Whole,
+  /// The elements in [Lo, Hi): a constant index (Hi = Lo + 1), or a constant
+  /// row of a multi-dimensional array.
+  Interval,
+  /// Every element from Lo on, certainly: a range ending at the storage's own
+  /// end.
+  ToEnd,
+  /// Every element from Lo on, possibly: a range whose end the analysis does
+  /// not see.
+  OpenEnded,
+  /// Every element, possibly: an element at an index the analysis does not
+  /// resolve.
+  Variable
+};
+
 struct DefAssignEvent {
   DefAssignEventKind Kind;
   unsigned Idx;
@@ -3300,6 +3457,11 @@ struct DefAssignEvent {
   /// whole range, provably (a range passed as itself, an iterator pair or
   /// count spanning it, a recognized loop), or part of it at least.
   RangeCredit Range = RangeCredit::None;
+  /// The elements of the storage Idx refers to that the event reaches (an
+  /// Element entity, TrackedStorage::addElements), and the bounds of an
+  /// Interval, ToEnd, or OpenEnded position.
+  EventPos Pos = EventPos::Whole;
+  uint32_t Lo = 0, Hi = 0;
 };
 
 /// The form classification of a binding leaf: the parse-time recognizers'
@@ -3390,6 +3552,31 @@ struct BindingSite {
   bool Constructs = false;
 };
 
+/// Where a leaf reaches the elements of the storage entity it resolves to
+/// (TrackedStorage::Resolution::ElementIndex): the elements in [Lo, Hi) --
+/// whole with Exact, a member of them otherwise -- or, with a Variable
+/// position, any element.
+struct ElementPosition {
+  unsigned Entity;
+  EventPos Pos;
+  uint32_t Lo = 0, Hi = 0;
+  bool Exact = false;
+};
+
+/// The element position of the resolution \p R, if its leaf names an element
+/// of the storage it resolves to.
+static std::optional<ElementPosition>
+elementPositionOf(const TrackedStorage::Resolution &R) {
+  if (!R.Entity)
+    return std::nullopt;
+  if (R.ElementIndex)
+    return ElementPosition{*R.Entity, EventPos::Interval, *R.ElementIndex,
+                           *R.ElementIndex + R.ElementSpan, R.ElementExact};
+  if (R.VariableIndex)
+    return ElementPosition{*R.Entity, EventPos::Variable};
+  return std::nullopt;
+}
+
 /// A destruction site derived from a call element -- a [[now_uninit]] or
 /// destroy-row argument, an explicit or pseudo-destructor call's object, or the
 /// operand of a delete-expression that runs a destructor -- or from the
@@ -3433,6 +3620,10 @@ struct DestroySite {
   /// The SubMembers a leaf names exactly (`&s.d`, `&p->d`), by the entity of
   /// their storage: the destroy ends each member alone.
   SmallVector<std::pair<unsigned, SubKey>, 1> SubAffected;
+  /// The elements a leaf names (`&a[1]`, `p + 1`, `&s[1]`, `&a[i]`), by the
+  /// entity of their storage (ElementPosition): the destroy ends them, a
+  /// member of one only in part, and those at a variable index possibly.
+  SmallVector<ElementPosition, 1> ElementAffected;
 };
 
 /// A parameter's obligation, judged at the body's normal exits
@@ -3471,6 +3662,9 @@ struct AccessSite {
 #define DEBUG_TYPE "std-init-flow"
 /// The events extracted from the analyzed bodies (DefAssignEvent).
 STATISTIC(NumFlowEvents, "Number of std::init flow events extracted");
+/// The Element entities the analyzed bodies track
+/// (collectElementDesignations).
+STATISTIC(NumElementEntities, "Number of std::init element entities");
 /// The leaves two flow states' joins combine cell by cell (SharedArray::meet).
 STATISTIC(NumFlowStateLeafJoins,
           "Number of std::init flow-state leaves joined cell by cell");
@@ -4139,6 +4333,23 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
          I != N; ++I)
       F(I);
   };
+  // Apply \p F to the storage entity \p R, its SubMembers, and its Element
+  // entities: an event on the storage as a whole.
+  auto WithParts = [&](unsigned R, auto F) {
+    WithSubs(R, F);
+    for (unsigned I = Storage.Entities[R].Elems.first,
+                  N = Storage.Entities[R].Elems.second;
+         I != N; ++I)
+      F(I);
+  };
+  // Apply \p F to each Element entity of the storage \p R in [Lo, Hi).
+  auto ForEachElement = [&](unsigned R, uint64_t Lo, uint64_t Hi, auto F) {
+    for (unsigned I = Storage.Entities[R].Elems.first,
+                  N = Storage.Entities[R].Elems.second;
+         I != N; ++I)
+      if (Storage.Entities[I].Index >= Lo && Storage.Entities[I].Index < Hi)
+        F(I);
+  };
   auto Write = [&](unsigned I) {
     St.update(I, FlowState::Must | FlowState::May,
               FlowState::MayUnassigned | FlowState::MayDestroyed |
@@ -4197,6 +4408,63 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
   auto MayWrite = [&](unsigned I) {
     St.update(I, FlowState::May, FlowState::EntryAsserted);
   };
+  // Write the Element entities of the storage \p R that a Write or MayWrite
+  // \p Ev reaches (EventPos) -- may-write them with \p May, through an
+  // offset handle, or where the position reaches them only possibly -- and
+  // mark those a construction at a known position reaches constructed.
+  auto WriteElements = [&](const DefAssignEvent &Ev, unsigned R, bool May) {
+    if (Ev.Sub.Class ||
+        Storage.Entities[R].Elems.first == Storage.Entities[R].Elems.second)
+      return;
+    uint64_t Lo = 0, Hi = UINT64_MAX;
+    bool Certain = !St.has(Ev.Idx, FlowState::Offset);
+    switch (Ev.Pos) {
+    case EventPos::Whole:
+      // A range credit reaches the range; any other credit the object of the
+      // event entity's type at the storage's start.
+      if (Ev.Range == RangeCredit::Whole &&
+          !Storage.Entities[R].PointerReferent)
+        break;
+      if (Ev.Range != RangeCredit::None) {
+        Certain = false;
+        break;
+      }
+      if (std::optional<uint64_t> N =
+              Storage.spanOf(Storage.Entities[Ev.Idx].Type))
+        Hi = *N;
+      else
+        return;
+      break;
+    case EventPos::Interval:
+      Lo = Ev.Lo;
+      Hi = Ev.Hi;
+      break;
+    case EventPos::ToEnd:
+      Lo = Ev.Lo;
+      break;
+    case EventPos::OpenEnded:
+      Lo = Ev.Lo;
+      Certain = false;
+      break;
+    case EventPos::Variable:
+      Certain = false;
+      break;
+    }
+    bool Constructs = Certain && (Ev.Constructs == ConstructExtent::Start ||
+                                  (Ev.Constructs == ConstructExtent::Offset &&
+                                   Ev.Pos != EventPos::Whole));
+    ForEachElement(R, Lo, Hi, [&](unsigned I) {
+      if (May || !Certain)
+        MayWrite(I);
+      else
+        Write(I);
+      if (Constructs)
+        St.update(I, FlowState::Constructed,
+                  SemaProfiles::isRawStorageType(Storage.Entities[R].Type)
+                      ? FlowState::MayDestroyed
+                      : 0);
+    });
+  };
   // The construction bits and the range bits, which a whole destroy,
   // release, reset, escape, or uninitialized assertion clears.
   constexpr uint16_t ConstructBits =
@@ -4231,6 +4499,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
     case DefAssignEventKind::Write:
       Construct(Ev);
       if (std::optional<unsigned> R = WriteTarget(Ev)) {
+        WriteElements(Ev, *R, /*May=*/false);
         // Through an offset handle a credit reaches part of the referent.
         if (St.has(Ev.Idx, FlowState::Offset)) {
           WriteStorage(Ev, *R, MayWrite);
@@ -4260,20 +4529,26 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
       break;
     case DefAssignEventKind::MayWrite:
       Construct(Ev);
-      if (std::optional<unsigned> R = WriteTarget(Ev))
+      if (std::optional<unsigned> R = WriteTarget(Ev)) {
         WriteStorage(Ev, *R, MayWrite);
+        WriteElements(Ev, *R, /*May=*/true);
+      }
       break;
     case DefAssignEventKind::Copy: {
       constexpr uint16_t Copied =
           FlowState::Must | FlowState::May | FlowState::MayUnassigned |
           FlowState::Esc | FlowState::MayDestroyed | FlowState::EntryAsserted |
           FlowState::MembersPending | ConstructBits;
-      St.update(Ev.Idx, St.bits(Ev.Aux) & Copied, Copied);
+      // An element of the copy takes the state of the source as a whole.
+      uint16_t Source = St.bits(Ev.Aux) & Copied;
+      ForEachElement(Ev.Idx, 0, UINT64_MAX,
+                     [&](unsigned I) { St.update(I, Source, Copied); });
+      St.update(Ev.Idx, Source, Copied);
       break;
     }
     case DefAssignEventKind::Kill:
       if (std::optional<unsigned> R = referent(Ev.Idx, St, Storage))
-        WithSubs(*R, [&](unsigned I) {
+        WithParts(*R, [&](unsigned I) {
           St.update(I, FlowState::MayUnassigned,
                     FlowState::Must | FlowState::May | FlowState::Esc |
                         FlowState::EntryAsserted | FlowState::MembersPending |
@@ -4302,15 +4577,51 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
           Set |= FlowState::May;
         else
           Clear |= FlowState::May | FlowState::Esc | ConstructBits;
-        WithSubs(*R, [&](unsigned I) { St.update(I, Set, Clear); });
+        WithParts(*R, [&](unsigned I) { St.update(I, Set, Clear); });
       }
       if (!Site.Conditional)
         for (unsigned A : Site.StartAffected)
           if (std::optional<unsigned> R = referent(A, St, Storage);
               R && !St.has(A, FlowState::Offset))
             St.update(*R, 0, FlowState::Constructed | FlowState::WholeRange);
+      // The elements a leaf names end as the storage a whole destroy ends; a
+      // member of one ends that element's initialization; through an offset
+      // handle, or at a variable index, any element may have ended.
+      for (const ElementPosition &P : Site.ElementAffected) {
+        std::optional<unsigned> R = referent(P.Entity, St, Storage);
+        if (!R)
+          continue;
+        uint16_t Set = FlowState::MayUnassigned | FlowState::MayDestroyed;
+        uint16_t Clear = FlowState::Must | FlowState::EntryAsserted |
+                         FlowState::MembersPending;
+        if (P.Pos == EventPos::Variable ||
+            St.has(P.Entity, FlowState::Offset)) {
+          ForEachElement(*R, 0, UINT64_MAX, [&](unsigned I) {
+            St.update(I, Set | FlowState::May, Clear);
+          });
+          continue;
+        }
+        if (!P.Exact) {
+          Set = FlowState::MayUnassigned;
+          Clear = FlowState::Must;
+        } else if (Site.Conditional) {
+          Set |= FlowState::May;
+        } else {
+          Clear |= FlowState::May | FlowState::Esc | ConstructBits;
+        }
+        ForEachElement(*R, P.Lo, P.Hi,
+                       [&](unsigned I) { St.update(I, Set, Clear); });
+      }
       for (const auto &[A, K] : Site.SubAffected) {
         std::optional<unsigned> R = referent(A, St, Storage);
+        // The object at the start that holds the member is no longer
+        // initialized whole.
+        if (R)
+          if (std::optional<uint64_t> N =
+                  Storage.spanOf(Storage.Entities[A].Type))
+            ForEachElement(*R, 0, *N, [&](unsigned I) {
+              St.update(I, FlowState::MayUnassigned, FlowState::Must);
+            });
         std::optional<unsigned> Sub = R && !St.has(A, FlowState::Offset)
                                           ? Storage.subEntity(*R, K)
                                           : std::nullopt;
@@ -4342,7 +4653,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
           if (St.target(K) == Ev.Idx)
             St.setTarget(K, UnknownTarget);
         }
-        WithSubs(Ev.Idx, [&](unsigned I) {
+        WithParts(Ev.Idx, [&](unsigned I) {
           St.update(I,
                     Ev.RT == ReseatTarget::Escaped ? FlowState::May
                                                    : FlowState::MayUnassigned,
@@ -4376,7 +4687,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
       if ((Ev.RT == ReseatTarget::Entity ||
            Ev.RT == ReseatTarget::ViaPointer) &&
           NewTarget != UnknownTarget && !Storage.isLifetimeOnly(NewTarget))
-        WithSubs(NewTarget, [&](unsigned I) {
+        WithParts(NewTarget, [&](unsigned I) {
           St.update(I, FlowState::MayUnassigned,
                     FlowState::Must | FlowState::May |
                         FlowState::MembersPending | ConstructBits);
@@ -4395,7 +4706,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
     }
     case DefAssignEventKind::Escape:
       if (std::optional<unsigned> R = referent(Ev.Idx, St, Storage))
-        WithSubs(*R, [&](unsigned I) {
+        WithParts(*R, [&](unsigned I) {
           St.update(I, FlowState::May | FlowState::MayUnassigned,
                     FlowState::Must | FlowState::MayDestroyed |
                         FlowState::EntryAsserted | FlowState::MembersPending |
@@ -4408,7 +4719,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
       break;
     case DefAssignEventKind::Reset:
       for (unsigned R = Ev.Idx, E = std::max(Ev.Idx + 1, Ev.Aux); R != E; ++R)
-        WithSubs(R, [&](unsigned I) {
+        WithParts(R, [&](unsigned I) {
           St.update(I, FlowState::MayUnassigned,
                     FlowState::Must | FlowState::May | FlowState::Esc |
                         FlowState::MayDestroyed | FlowState::EntryAsserted |
@@ -4497,7 +4808,11 @@ static OffendingReads runDefiniteAssignment(
   std::vector<FlowState> ExitState(NumBlocks);
   FlowState FunctionEntry(NumTracked);
   for (unsigned I = 0; I != NumTracked; ++I) {
-    const TrackedEntity &E = Storage.Entities[I];
+    // An element enters in its storage's state.
+    const TrackedEntity &E =
+        Storage.Entities[I].K == TrackedEntity::Kind::Element
+            ? Storage.Entities[Storage.Entities[I].Storage]
+            : Storage.Entities[I];
     if (E.Entry == EntryState::Unknown)
       FunctionEntry.update(I, FlowState::May, FlowState::MayUnassigned);
     else if (E.Entry == EntryState::Initialized ||
@@ -5156,6 +5471,9 @@ public:
     /// The leaf names a local or by-value parameter with tracked members
     /// whole, with no conversion: Whole is its member range.
     bool LocalWhole = false;
+    /// The elements of tracked storage the leaf names, of what a pointer or
+    /// handle refers to too (TrackedStorage::resolveElementLeaf).
+    std::optional<ElementPosition> ElementAt;
   };
 
   ArgumentEffects(Sema &S, const Decl *D, const TrackedStorage &Storage,
@@ -5247,12 +5565,17 @@ bool ArgumentEffects::resolveArg(const Expr *Arg, QualType ParamTy,
                 : S.Profiles().isFlowTrackedLeaf(Leaf, AsPointerValue, DC, Use);
     L.Element = SemaProfiles::designatesReferentElement(Leaf.E, AsPointerValue,
                                                         Leaf.Arms);
-    if (L.Element)
+    L.ElementAt = elementPositionOf(L.R);
+    if (L.Element) {
       if (TrackedStorage::Resolution ER = Storage.resolveFlowLeaf(
               Leaf, AsPointerValue, QualType(), /*RawExempt=*/false,
               /*Elements=*/true);
           ER.Element)
         L.Container = ER.Entity;
+      if (!L.ElementAt)
+        L.ElementAt =
+            elementPositionOf(Storage.resolveElementLeaf(Leaf, AsPointerValue));
+    }
     if (L.Tracked && Use == SemaProfiles::FlowLeafUse::MarkedTarget &&
         !L.R.Entity)
       L.Part = Storage.objectPart(Leaf, AsPointerValue, OuterPath);
@@ -5303,6 +5626,9 @@ bool ArgumentEffects::resolveArg(const Expr *Arg, QualType ParamTy,
         L.Element = HL.Partial;
         if (L.Element)
           L.Container = L.R.Entity;
+        // An offset handle is at an element the analysis does not resolve.
+        if (L.Element && L.R.Entity)
+          L.ElementAt = ElementPosition{*L.R.Entity, EventPos::Variable};
         AnyTracked |= L.Tracked;
         if (L.Tracked && !L.R.Entity)
           noteUnresolvedFlowLeaf(UnresolvedLeaves, HL.E);
@@ -5323,6 +5649,7 @@ bool ArgumentEffects::resolveArg(const Expr *Arg, QualType ParamTy,
               L.R.Subobject = true;
               L.R.Sub = SubKey();
               L.R.AtStart = false;
+              L.ElementAt = ElementPosition{*L.R.Entity, EventPos::Variable};
             }
             if (HL.M == HandleLeaf::Mode::Range && !L.R.Entity &&
                 L.Whole.first == L.Whole.second) {
@@ -5402,6 +5729,13 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
       if (Constructs)
         Ev.Constructs =
             L.R.AtStart ? ConstructExtent::Start : ConstructExtent::Offset;
+      // It reaches the elements the leaf names whole, and of a member of one
+      // the analysis knows not which.
+      if (L.ElementAt && L.ElementAt->Entity == *L.R.Entity) {
+        Ev.Pos = L.ElementAt->Exact ? L.ElementAt->Pos : EventPos::Variable;
+        Ev.Lo = L.ElementAt->Lo;
+        Ev.Hi = L.ElementAt->Hi;
+      }
       Events.push_back(Ev);
     }
     // A credit naming a SubMember whole credits that member.
@@ -5483,9 +5817,11 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
     for (const ArgLeaf &L : Leaves) {
       if (L.Tracked)
         JudgedLeaves.insert(L.E);
+      if (L.ElementAt)
+        Site.ElementAffected.push_back(*L.ElementAt);
       // An element of what a pointer or handle refers to is not judged and
-      // destroys nothing tracked (SemaProfiles::designatesReferentElement),
-      // but a marked handle's or reference's range is no longer whole.
+      // destroys no storage (SemaProfiles::designatesReferentElement), but a
+      // marked handle's or reference's range is no longer whole.
       if (L.Element) {
         if (L.Container)
           BlockEvents.push_back(
@@ -5506,6 +5842,13 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
             L.R.Subobject ? L.R.AtStart : Storage.Entities[*L.R.Entity].AtStart;
         SmallVectorImpl<unsigned> &Into =
             Start ? Site.StartAffected : Site.Affected;
+        // A construction alias at the storage's start names the object of its
+        // type there.
+        if (Start && !L.R.Subobject)
+          if (std::optional<uint64_t> N =
+                  Storage.spanOf(Storage.Entities[*L.R.Entity].Type))
+            Site.ElementAffected.push_back(
+                {*L.R.Entity, EventPos::Interval, 0, (uint32_t)*N, true});
         if ((!L.R.Subobject || Start) && !llvm::is_contained(Into, *L.R.Entity))
           Into.push_back(*L.R.Entity);
         // A SubMember named exactly is destroyed alone.
@@ -5535,7 +5878,8 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
           Leaf.State = LeafState::Unknown;
     }
     if ((!Site.Judged || Site.Leaves.empty()) && Site.Affected.empty() &&
-        Site.StartAffected.empty() && Site.SubAffected.empty())
+        Site.StartAffected.empty() && Site.SubAffected.empty() &&
+        Site.ElementAffected.empty())
       return;
     DSites.push_back(std::move(Site));
     BlockEvents.push_back({DefAssignEventKind::Destroy, 0, CallLike,
@@ -8209,41 +8553,23 @@ struct LifecycleNames {
   SmallVector<std::pair<const CXXRecordDecl *, MemberPath>, 2> SubPaths;
 };
 
-/// Add to \p Out the lifecycle storage of the analyzed body \p D: the members
-/// (SemaProfiles::lifecycleMember) and, in a constructor, the direct bases
-/// (SemaProfiles::lifecycleBase) of the current object, the locals and
-/// by-value parameters (SemaProfiles::lifecycleLocal), and the member paths
-/// below tracked storage (SemaProfiles::LifecycleName::SubPath) that a
-/// lifecycle leaf names -- a leaf SemaProfiles::isFlowTrackedLeaf checks for a
-/// marked target or a destroy: an argument bound to a marked, Construct-role,
-/// or destroying parameter (a reserved placement new's address included), an
-/// explicit or pseudo-destructor call's object, a delete operand, and the
-/// source of a marked variable, init-capture, return, member initializer,
-/// aggregate element, pointer assignment, handle reseat, or byte copy. The
-/// predicate classifies each leaf, so the deferred sites and the engine's own
-/// judged leaves find their storage harvested.
-static void collectLifecycleNames(Sema &S, const Decl *D, LifecycleNames &Out) {
+/// Call \p Check on each lifecycle leaf of the analyzed body \p D -- a leaf
+/// SemaProfiles::isFlowTrackedLeaf checks for a marked target or a destroy:
+/// an argument bound to a marked, Construct-role, or destroying parameter (a
+/// reserved placement new's address included), an explicit or
+/// pseudo-destructor call's object, a delete operand, and the source of a
+/// marked variable, init-capture, return, member initializer, aggregate
+/// element, pointer assignment, handle reseat, or byte copy -- used as a
+/// pointer value or a glvalue, and, with InRange, a glvalue range naming its
+/// elements (SemaProfiles::isFlowTrackedRangeLeaf). With \p Credits, also on
+/// each argument bound to a parameter the call initializes.
+static void
+forEachLifecycleLeaf(Sema &S, const Decl *D,
+                     llvm::function_ref<void(const SemaProfiles::ShapeLeaf &,
+                                             bool AsPointerValue, bool InRange)>
+                         Check,
+                     bool Credits = false) {
   using HandleLeaf = SemaProfiles::HandleLeaf;
-  const auto *DC = cast<DeclContext>(D);
-  // \p InRange: the glvalue \p Leaf is a range naming its elements
-  // (SemaProfiles::isFlowTrackedRangeLeaf).
-  auto Check = [&](const SemaProfiles::ShapeLeaf &Leaf, bool AsPointerValue,
-                   bool InRange = false) {
-    SemaProfiles::LifecycleName Name;
-    constexpr auto Use = SemaProfiles::FlowLeafUse::MarkedTarget;
-    if (InRange ? !S.Profiles().isFlowTrackedRangeLeaf(Leaf, DC, Use, &Name)
-                : !S.Profiles().isFlowTrackedLeaf(Leaf, AsPointerValue, DC, Use,
-                                                  &Name))
-      return;
-    if (Name.Member)
-      Out.Members.insert(Name.Member);
-    if (Name.Base)
-      Out.Bases.insert(Name.Base);
-    if (Name.Local)
-      Out.Locals.insert(Name.Local);
-    if (Name.SubClass)
-      Out.SubPaths.push_back({Name.SubClass, std::move(Name.SubPath)});
-  };
   // Check the leaves the handle walk reaches from \p Src: a Range-mode leaf
   // when taken by reference (\p ByReference; an object rather than a range
   // with \p Object), and otherwise a handle's source.
@@ -8284,7 +8610,8 @@ static void collectLifecycleNames(Sema &S, const Decl *D, LifecycleNames &Out) {
             SemaProfiles::bindingSourceOperand(Src, T, AsPointerValue))
       SemaProfiles::forEachTargetLeaf(Operand,
                                       [&](const SemaProfiles::ShapeLeaf &Leaf) {
-                                        Check(Leaf, AsPointerValue);
+                                        Check(Leaf, AsPointerValue,
+                                              /*InRange=*/false);
                                       });
   };
   auto ObjectLeaves = [&](const Expr *Obj) {
@@ -8292,7 +8619,8 @@ static void collectLifecycleNames(Sema &S, const Decl *D, LifecycleNames &Out) {
     Leaves(Obj,
            OT->isPointerType() ? OT : S.Context.getLValueReferenceType(OT));
   };
-  // The arguments a call-like binds to a marked or destroying parameter.
+  // The arguments a call-like binds to a marked or destroying parameter,
+  // and with \p Credits to an initializing one.
   auto Arguments = [&](const Expr *CallLike, const FunctionDecl *Callee) {
     SemaProfiles::CalleeLifecycleRoles Roles =
         Callee ? SemaProfiles::getCalleeLifecycleRoles(Callee)
@@ -8301,7 +8629,9 @@ static void collectLifecycleNames(Sema &S, const Decl *D, LifecycleNames &Out) {
         S.Context, CallLike,
         [&](const ParmVarDecl *P, QualType PT, const Expr *Arg, bool Variadic) {
           if (P && !Variadic &&
-              (Roles.isMarkedParam(P) || Roles.destroysParam(P)))
+              (Roles.isMarkedParam(P) || Roles.destroysParam(P) ||
+               (Credits &&
+                (Roles.initializesParam(P) || Roles.isInitializingParam(P)))))
             Leaves(Arg, PT,
                    Roles.roleOf(P) != SemaProfiles::KnownParamRole::None);
         });
@@ -8404,6 +8734,158 @@ static void collectLifecycleNames(Sema &S, const Decl *D, LifecycleNames &Out) {
                 PLIE->getInitializedFieldInUnion());
     }
   });
+}
+
+/// Add to \p Out the lifecycle storage of the analyzed body \p D: the members
+/// (SemaProfiles::lifecycleMember) and, in a constructor, the direct bases
+/// (SemaProfiles::lifecycleBase) of the current object, the locals and
+/// by-value parameters (SemaProfiles::lifecycleLocal), and the member paths
+/// below tracked storage (SemaProfiles::LifecycleName::SubPath) that a
+/// lifecycle leaf names (forEachLifecycleLeaf). The predicate classifies each
+/// leaf, so the deferred sites and the engine's own judged leaves find their
+/// storage harvested.
+static void collectLifecycleNames(Sema &S, const Decl *D, LifecycleNames &Out) {
+  const auto *DC = cast<DeclContext>(D);
+  forEachLifecycleLeaf(
+      S, D,
+      [&](const SemaProfiles::ShapeLeaf &Leaf, bool AsPointerValue,
+          bool InRange) {
+        SemaProfiles::LifecycleName Name;
+        constexpr auto Use = SemaProfiles::FlowLeafUse::MarkedTarget;
+        if (InRange ? !S.Profiles().isFlowTrackedRangeLeaf(Leaf, DC, Use, &Name)
+                    : !S.Profiles().isFlowTrackedLeaf(Leaf, AsPointerValue, DC,
+                                                      Use, &Name))
+          return;
+        if (Name.Member)
+          Out.Members.insert(Name.Member);
+        if (Name.Base)
+          Out.Bases.insert(Name.Base);
+        if (Name.Local)
+          Out.Locals.insert(Name.Local);
+        if (Name.SubClass)
+          Out.SubPaths.push_back({Name.SubClass, std::move(Name.SubPath)});
+      });
+}
+
+/// The most Element entities one storage entity of unknown or larger extent
+/// gets, and one analyzed body.
+static constexpr unsigned MaxElementsPerStorage = 16;
+static constexpr unsigned MaxElementsPerBody = 256;
+
+/// Add to \p Storage the Element entities of the analyzed body \p D
+/// (ProfilesFrameworkInternals.rst, "Flow-Tracked Storage (std::init)"): of
+/// each storage entity -- an [[uninit]] local, a constructor's member tracked
+/// whole, the referent of a marked pointer, reference, handle, or pointer
+/// member, an obligated parameter's referent, or a construction alias's --
+/// that a lifecycle leaf (forEachLifecycleLeaf, credits included) names at a
+/// constant index, resolved statically to the leaf's own storage: every
+/// element of storage of known extent up to MaxElementsPerStorage (dense),
+/// else the constant indices any leaf of the body names there, smallest
+/// first (sparse); at most MaxElementsPerBody, in harvest order.
+static void collectElementDesignations(Sema &S, const Decl *D,
+                                       TrackedStorage &Storage) {
+  // The storage a leaf through an obligated parameter reaches at entry.
+  auto StorageOf = [&](unsigned Idx) -> std::optional<unsigned> {
+    for (const TrackedStorage::EntryTarget &T : Storage.EntryTargets)
+      if (T.Pointee == Idx)
+        return T.Referent;
+    const TrackedEntity &E = Storage.Entities[Idx];
+    switch (E.K) {
+    case TrackedEntity::Kind::CurrentObjectMember:
+      if (!E.Whole)
+        return std::nullopt;
+      [[fallthrough]];
+    case TrackedEntity::Kind::WholeLocal:
+      if (E.Lifecycle)
+        return std::nullopt;
+      [[fallthrough]];
+    case TrackedEntity::Kind::Pointee:
+    case TrackedEntity::Kind::MemberPointee:
+    case TrackedEntity::Kind::ParamReferent:
+    case TrackedEntity::Kind::ConstructAlias:
+      return Idx;
+    default:
+      return std::nullopt;
+    }
+  };
+  // The constant indices named of each storage entity.
+  llvm::MapVector<unsigned, SmallVector<uint32_t, 4>> Named;
+  auto Note = [&](const TrackedStorage::Resolution &R, bool Gate) {
+    std::optional<ElementPosition> P = elementPositionOf(R);
+    if (!P || P->Pos != EventPos::Interval)
+      return;
+    std::optional<unsigned> Idx = StorageOf(P->Entity);
+    if (!Idx)
+      return;
+    auto It = Gate ? Named.try_emplace(*Idx).first : Named.find(*Idx);
+    if (It == Named.end())
+      return;
+    for (uint32_t I = P->Lo; I != P->Hi && I < (1u << 16); ++I)
+      It->second.push_back(I);
+  };
+  forEachLifecycleLeaf(
+      S, D,
+      [&](const SemaProfiles::ShapeLeaf &Leaf, bool AsPointerValue,
+          bool InRange) {
+        if (!InRange)
+          Note(Storage.resolveElementLeaf(Leaf, AsPointerValue),
+               /*Gate=*/true);
+      },
+      /*Credits=*/true);
+  if (Named.empty())
+    return;
+  // Sparse storage also gets the indices the body reads or binds.
+  if (llvm::any_of(Named, [&](const auto &N) {
+        std::optional<uint64_t> Extent = Storage.extentOf(N.first);
+        return !Extent || *Extent > MaxElementsPerStorage;
+      }))
+    forEachAnalyzedStmt(D, [&](const Stmt *St) {
+      const auto *E = dyn_cast<Expr>(St);
+      if (!E || E->isTypeDependent())
+        return;
+      if (isa<ArraySubscriptExpr>(E) ||
+          (isa<CXXOperatorCallExpr, CXXMemberCallExpr>(E) && E->isGLValue()))
+        Note(Storage.resolve({E}, QualType(), /*RawExempt=*/false,
+                             /*Pointee=*/false, /*Elements=*/true),
+             /*Gate=*/false);
+      else if (const auto *UO = dyn_cast<UnaryOperator>(E);
+               UO && UO->getOpcode() == UO_Deref)
+        Note(Storage.resolve({E}, QualType(), /*RawExempt=*/false,
+                             /*Pointee=*/false, /*Elements=*/true),
+             /*Gate=*/false);
+      else if (SemaProfiles::pointerArithmeticBase(E))
+        Note(Storage.resolve({E}, QualType(), /*RawExempt=*/false,
+                             /*Pointee=*/true, /*Elements=*/true),
+             /*Gate=*/false);
+    });
+  // In harvest order: dense storage gets all its elements or none.
+  SmallVector<unsigned, 4> Order;
+  for (const auto &N : Named)
+    Order.push_back(N.first);
+  llvm::sort(Order);
+  unsigned Budget = MaxElementsPerBody;
+  for (unsigned Idx : Order) {
+    SmallVector<uint32_t, 4> &Indices = Named[Idx];
+    std::optional<uint64_t> Extent = Storage.extentOf(Idx);
+    bool Dense = Extent && *Extent <= MaxElementsPerStorage;
+    if (Dense) {
+      if (*Extent > Budget)
+        continue;
+      Indices.clear();
+      for (uint32_t I = 0; I != *Extent; ++I)
+        Indices.push_back(I);
+    } else {
+      llvm::sort(Indices);
+      Indices.erase(llvm::unique(Indices), Indices.end());
+      Indices.truncate(std::min<size_t>(
+          Indices.size(), std::min(MaxElementsPerStorage, Budget)));
+    }
+    if (Indices.empty())
+      continue;
+    Budget -= Indices.size();
+    NumElementEntities += Indices.size();
+    Storage.addElements(Idx, Indices, Dense);
+  }
 }
 
 /// Harvest the tracked storage of the analyzed body \p D into \p Storage.
@@ -8844,6 +9326,7 @@ static void runStdInitMemberReadChecks(Sema &S, const Decl *D,
     Storage.addCurrentObjectRoot(Method->getParent());
   if (Storage.Entities.empty() && Deferred.empty())
     return;
+  collectElementDesignations(S, D, Storage);
   // The engine's own CFG, built only for a body with tracked storage or
   // deferred checks: exception edges, so a call inside a try block reaches its
   // handler before the assignment that follows it (P4222R2 §1.3: every path
