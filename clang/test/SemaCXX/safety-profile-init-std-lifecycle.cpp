@@ -1088,13 +1088,13 @@ void construct_at_result_byte_buffer() {
   std::construct_at((ScopedDtor *)buf);
 }
 
-// A first element constructed, destroyed through the returned pointer, and constructed again is accepted
+// A first element constructed, destroyed through the returned pointer, and constructed again is accepted; the scope exit destroys the second, never constructed
 void construct_at_result_first_element() {
-  [[uninit]] ScopedDtor arr[2];
+  [[uninit]] ScopedDtor arr[2]; // expected-note {{'arr' is destroyed at the end of its scope}}
   ScopedDtor *q = std::construct_at(&arr[0]);
   std::destroy_at(q);
   std::construct_at(&arr[0]);
-}
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor under profile 'std::init'}}
 
 struct ScopedBase { int x; ~ScopedBase(); };
 struct ScopedDerived : ScopedBase { int y; };
@@ -1192,26 +1192,26 @@ void construct_narrower_then_whole() {
   std::construct_at(&w); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
 }
 
-// construct_at of an array constructs its first element, so a second one is a double construction
+// construct_at of an array constructs its first element, so a second one is a double construction; the scope exit destroys the second element, never constructed
 void construct_array_twice() {
-  [[uninit]] ScopedDtor arr[2];
+  [[uninit]] ScopedDtor arr[2]; // expected-note {{'arr' is destroyed at the end of its scope}}
   std::construct_at(arr);
   std::construct_at(arr); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
-}
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor under profile 'std::init'}}
 
-// construct_at through std::data twice is a double construction
+// construct_at through std::data twice is a double construction; the scope exit destroys the second element, never constructed
 void construct_data_twice() {
-  [[uninit]] ScopedDtor arr[2];
+  [[uninit]] ScopedDtor arr[2]; // expected-note {{'arr' is destroyed at the end of its scope}}
   std::construct_at(std::data(arr));
   std::construct_at(std::data(arr)); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
-}
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor under profile 'std::init'}}
 
-// A [[now_init]] call on the first element twice is a double construction
+// A [[now_init]] call on the first element twice is a double construction; the scope exit destroys the second element, never constructed
 void now_init_first_element_twice() {
-  [[uninit]] ScopedDtor arr[2];
+  [[uninit]] ScopedDtor arr[2]; // expected-note {{'arr' is destroyed at the end of its scope}}
   fill_scoped(&arr[0]);
   fill_scoped(&arr[0]); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
-}
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor under profile 'std::init'}}
 
 // Filling a whole array after part of it is a double construction
 void fill_part_then_whole(const ScopedDtor &v) {
@@ -1227,20 +1227,20 @@ void construct_elements() {
   std::construct_at(&arr[1]);
 }
 
-// A second construction of an element is a double construction
+// A second construction of an element is a double construction; the scope exit destroys the first element, never constructed
 void construct_element_twice() {
-  [[uninit]] ScopedDtor arr[2];
+  [[uninit]] ScopedDtor arr[2]; // expected-note {{'arr' is destroyed at the end of its scope}}
   std::construct_at(&arr[1]);
   std::construct_at(&arr[1]); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
-}
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor under profile 'std::init'}}
 
-// Constructing the first element after destroying it is accepted
+// Constructing the first element after destroying it is accepted; the scope exit destroys the second, never constructed
 void construct_first_element_after_destroy() {
-  [[uninit]] ScopedDtor arr[2];
+  [[uninit]] ScopedDtor arr[2]; // expected-note {{'arr' is destroyed at the end of its scope}}
   std::construct_at(&arr[0]);
   std::destroy_at(&arr[0]);
   std::construct_at(&arr[0]);
-}
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor under profile 'std::init'}}
 
 // A construct_at after one on some path is a double construction
 void construct_after_one_path(bool c) {

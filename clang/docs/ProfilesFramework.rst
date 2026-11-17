@@ -1018,7 +1018,24 @@ storage's end
 (``std::destroy(a + 1, a + 4)``, ``std::destroy(s.begin() + 1, s.end())``)
 may be constructed there again, and a binding through an iterator or a
 handle's member call (``*it``, a range-for's element, ``s.data()``) or an
-offset handle are judged by the state on every path alone.  A marked
+offset handle are judged by the state on every path alone.  An element is
+destroyed once, like the object it is (§4.4, §4.6): a destroy of an element
+at a constant index -- of an array, or of what a marked pointer, reference,
+or handle refers to (``std::destroy_at(&a[1])``, ``p + 1``, ``&s[1]``) -- or
+of a range of constant bounds is rejected as ``double_destroy`` when an
+element it names was destroyed and not constructed since, and as
+``destroy_uninit`` when one was never constructed, what a marker refers to
+included.  A destroy at a variable index (``std::destroy_at(&a[i])``) or
+through an offset handle is rejected once an element of the storage may have
+been destroyed (§4.6: ``I1`` could be ``2``), but not because of another at a
+variable index, and as ``destroy_uninit`` only when nothing in the storage was
+constructed.  A destroy of the storage whole -- a range destroy of all of it,
+an owner's destroy, an array's scope exit -- destroys again an element
+destroyed since its construction, and one destroyed at a variable index when
+no element was constructed since; the scope exit of an array of at most 16
+elements is ``destroy_uninit`` when an element is not constructed on every
+path (§9.2), and a destroy of an object of another type in a byte buffer is
+judged by the buffer.  A marked
 reference loop variable of a range-for binds an element of its range, so its
 binding is judged against the range's elements:
 ``for (int &x [[ref_to_uninit]] : a)`` is accepted while the array ``a`` is
@@ -1543,8 +1560,9 @@ callee given the handle, or a range-for over it that initializes each element,
 but not through a handle built over part of the referent or a copy into it,
 which stops at its source's end -- on every path, with no element destroyed
 since, or after a construction of it at a constant index (``s[2]`` after
-``std::construct_at(&s[2], v)``, §4.6), and is rejected otherwise, and a store
-to it initializes nothing.  An element of an array a marked reference refers
+``std::construct_at(&s[2], v)``, §4.6), and is rejected otherwise, a store
+to it initializes nothing, and a destroy of it is judged by its own state
+(above).  An element of an array a marked reference refers
 to (``r[i]``) is read the same way, while an element through a marked
 pointer, whose extent is unknown, is read initialized only at a constant
 index after a construction of it (``p[2]``), ``p[0]`` being ``*p``.

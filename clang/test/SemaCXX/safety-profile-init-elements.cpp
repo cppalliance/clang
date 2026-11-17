@@ -348,10 +348,11 @@ int k_ctor_member_read() {
 // R3:572: a range destroy from an element may end every element after it
 int range_destroy_read() {
   D a [[uninit]] [4];
-  std::construct_at(&a[0], D{1});
-  std::construct_at(&a[3], D{1});
+  std::uninitialized_fill(a, a + 4, D{1});
   std::destroy(&a[1], &a[4]);
-  return a[0].v + a[3].v; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+  int r = a[0].v + a[3].v; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+  std::uninitialized_fill(&a[1], &a[4], D{2});
+  return r;
 }
 
 // R3:1092: an array every element of which is constructed at a constant
@@ -667,6 +668,7 @@ int range_destroy_read(D *p [[ref_to_uninit]], int n) {
   return p[3].v; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
 }
 int one_destroy_read(D *p [[ref_to_uninit]]) {
+  std::construct_at(p + 1, D{1});
   std::construct_at(p + 3, D{1});
   std::destroy_at(p + 1);
   return p[3].v;
@@ -1355,6 +1357,7 @@ void counted_destroy_reconstruct() {
   std::destroy_n(a + 1, 2);
   std::construct_at(&a[2], D{2});
   std::construct_at(&a[3], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  std::construct_at(&a[1], D{2});
 }
 
 // R3:572: a destroy of a count the analysis does not see may leave an
@@ -1416,6 +1419,188 @@ void to_end_destroy_reconstruct() {
   std::construct_at(&a[3], D{2});
   std::construct_at(&a[2], D{2});
   std::construct_at(&a[1], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:572, R3:1094: an element of a std::array destroyed twice
+void class_elems_twice() {
+  std::array<D, 2> a [[uninit]];
+  std::construct_at(a.data(), D{1});
+  std::construct_at(a.data() + 1, D{2});
+  std::destroy_at(a.data() + 1);
+  std::destroy_at(a.data() + 1); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+  std::construct_at(a.data() + 1, D{3});
+}
+
+// R3:85, R3:1094: the scope exit destroys an element never constructed
+void some_elems() {
+  D a [[uninit]] [2]; // expected-note {{'a' is destroyed at the end of its scope}}
+  std::construct_at(&a[0], D{1});
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor}}
+
+// R3:245, R3:1095: an element constructed on one path only
+void some_path_elem(bool c) {
+  D a [[uninit]] [2]; // expected-note {{'a' is destroyed at the end of its scope}}
+  if (c)
+    std::construct_at(&a[0], D{1});
+  std::construct_at(&a[1], D{2});
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor}}
+
+// R3:572, R3:1094: an element destroyed twice after a whole fill
+void k_destroy_twice() {
+  D a [[uninit]] [2];
+  std::uninitialized_fill(a, a + 2, D{1});
+  std::destroy_at(&a[1]);
+  std::destroy_at(&a[1]); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+  std::construct_at(&a[1], D{2});
+}
+
+// R3:608: a destroy at a variable index after one at a constant index may
+// destroy it again, and so does the scope exit
+void k_then_var_destroy(int i) {
+  D a [[uninit]] [3]; // expected-note {{'a' is destroyed at the end of its scope}}
+  std::uninitialized_fill(a, a + 3, D{1});
+  std::destroy_at(&a[2]);
+  std::destroy_at(&a[i]); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+} // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor}}
+
+// R3:1094: the scope exit after a destroy at a variable index destroys that
+// element again
+void var_destroy_then_whole(int i) {
+  D a [[uninit]] [3]; // expected-note {{'a' is destroyed at the end of its scope}}
+  std::uninitialized_fill(a, a + 3, D{1});
+  std::destroy_at(&a[i]);
+} // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor}}
+
+// R3:591's reason: a construction after a destroy at a variable index may
+// construct that element again, so the scope exit is not judged against it
+void var_destroy_var_ctor(int i, int j) {
+  D a [[uninit]] [3];
+  std::uninitialized_fill(a, a + 3, D{1});
+  std::destroy_at(&a[i]);
+  std::construct_at(&a[j], D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:1094: a counted destroy loop over an [[uninit]] array, then the scope
+// exit
+void destroy_loop() {
+  D a [[uninit]] [3]; // expected-note {{'a' is destroyed at the end of its scope}}
+  std::uninitialized_fill(a, a + 3, D{1});
+  for (int i = 0; i < 3; ++i)
+    std::destroy_at(&a[i]);
+} // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor}}
+
+// R3:572: a reverse destroy loop over a filled [[uninit]] array, then a
+// whole fill
+void reverse_destroy_loop() {
+  D a [[uninit]] [3];
+  std::uninitialized_fill(a, a + 3, D{1});
+  for (int i = 2; i >= 0; --i)
+    std::destroy_at(&a[i]);
+  std::uninitialized_fill(a, a + 3, D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:245: an unrecognized construction loop leaves elements uninitialized on
+// a path at the scope exit
+void loop_unrec() {
+  D a [[uninit]] [4]; // expected-note {{'a' is destroyed at the end of its scope}}
+  std::construct_at(&a[0], D{0});
+  for (int i = 1; i < 4; ++i)
+    std::construct_at(&a[i], D{1}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor}}
+
+// R3:483, R3:85: an element of a marked pointer's referent the body never
+// constructed is destroyed, then destroyed again
+void ptr_k_destroy_twice(D *p [[ref_to_uninit]]) {
+  std::destroy_at(p + 1); // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
+  std::destroy_at(p + 1); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+}
+void ptr_dtor_twice(D *p [[ref_to_uninit]]) {
+  std::construct_at(p + 1, D{1});
+  p[1].~D();
+  p[1].~D(); // expected-error {{storage already destroyed is destroyed again by a destructor call}}
+}
+
+// R3:608: a destroy at a variable offset after one at a constant offset
+void ptr_k_then_var_destroy(D *p [[ref_to_uninit]], int i) {
+  std::destroy_at(p + 2); // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
+  std::destroy_at(p + i); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+}
+
+// R3:483, R3:85: a destroy at a variable offset of a fresh marked referent
+void ptr_var_destroy_fresh(D *p [[ref_to_uninit]], int i) {
+  std::destroy_at(p + i); // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
+}
+
+// R3:572: a constructed element destroyed, and one past a constructed one
+// destroyed at a variable offset that may name it
+void ptr_ctor_destroy(D *p [[ref_to_uninit]], int i) {
+  std::construct_at(p + 1, D{1});
+  std::destroy_at(p + 1);
+  std::construct_at(p + 1, D{1});
+  std::destroy_at(p + i);
+}
+
+// R3:1094: a destroy of a constant count after an element's destroy
+void ptr_k_then_whole(D *p [[ref_to_uninit]]) {
+  std::uninitialized_fill_n(p, 4, D{1});
+  std::destroy_at(p + 1);
+  std::destroy_n(p, 4); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+}
+
+// R3:572: elements past a range destroy of constant bounds constructed again
+void ptr_range_destroy(D *p [[ref_to_uninit]]) {
+  std::uninitialized_fill_n(p, 4, D{1});
+  std::destroy(p + 1, p + 4);
+  std::construct_at(p + 3, D{2});
+}
+
+// R3:572, R3:1094: a span element destroyed and constructed again, then the
+// whole destroy
+void span_k_then_whole(std::span<D> s [[ref_to_uninit]]) {
+  std::ranges::uninitialized_fill(s, D{1});
+  std::destroy_at(&s[1]);
+  std::construct_at(&s[1], D{2});
+  std::destroy(s.begin(), s.end());
+}
+void span_k_destroy_twice(std::span<D> s [[ref_to_uninit]]) {
+  std::destroy_at(&s[1]); // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
+  std::destroy_at(&s[1]); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+}
+
+// R3:483, R3:85 against KG-M39: a marked pointer member's entry assertion is
+// no evidence for a destroy; R3:608's reason in the order it does not state
+// is not judged
+struct Vec {
+  D *elem [[ref_to_uninit]];
+  int n;
+  void pop_back() {
+    --n;
+    std::destroy_at(elem + n);
+  }
+  void pop_two() {
+    std::destroy_at(elem + n - 1);
+    std::destroy_at(elem + n - 1);
+  }
+};
+
+// R3:572: destroys of disjoint elements are no double destruction: the start
+// object, then the element after it; a counted prefix, then the rest
+void disjoint_destroys(D *p [[ref_to_uninit]],
+                       std::span<D> s [[ref_to_uninit]]) {
+  std::construct_at(p, D{1});
+  std::construct_at(p + 1, D{1});
+  std::destroy_at(p);
+  std::destroy_at(p + 1);
+  std::ranges::uninitialized_fill(s, D{1});
+  std::destroy_n(s.begin(), 1);
+  std::destroy(s.begin() + 1, s.end());
+}
+
+// R3:1094: an object of another type in a byte buffer is judged by the buffer
+void byte_buffer_object() {
+  alignas(D) unsigned char buf [[uninit]] [sizeof(D)];
+  std::construct_at((D *)buf, D{1});
+  std::destroy_at((D *)buf);
 }
 
 //--- std-array.cpp

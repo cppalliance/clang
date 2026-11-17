@@ -272,7 +272,7 @@ int e3_read_before(int *p [[ref_to_uninit]]) { return p[1]; } // expected-error 
 void e3_store_before(int *p [[ref_to_uninit]]) { p[1] = 1; }
 void e3_bind_before(int *p [[ref_to_uninit]]) { int *q_ = &(p[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e3_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(&(p[1]), 1); }
-void e3_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(p[1])); }
+void e3_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(p[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int e3_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return p[1]; }
 void e3_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); p[1] = 1; }
 void e3_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = &(p[1]); (void)q_; }
@@ -283,7 +283,7 @@ int e4_read_before(int *p [[ref_to_uninit]]) { return p[0]; } // expected-error 
 void e4_store_before(int *p [[ref_to_uninit]]) { p[0] = 1; }
 void e4_bind_before(int *p [[ref_to_uninit]]) { int *q_ = &(p[0]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e4_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(&(p[0]), 1); }
-void e4_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(p[0])); }
+void e4_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(p[0])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int e4_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return p[0]; }
 void e4_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); p[0] = 1; }
 void e4_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = &(p[0]); (void)q_; }
@@ -316,7 +316,7 @@ int e7_read_before(int *p [[ref_to_uninit]]) { return *(p + 1); } // expected-er
 void e7_store_before(int *p [[ref_to_uninit]]) { *(p + 1) = 1; }
 void e7_bind_before(int *p [[ref_to_uninit]]) { int *q_ = &(*(p + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e7_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(&(*(p + 1)), 1); }
-void e7_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(*(p + 1))); }
+void e7_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(*(p + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int e7_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return *(p + 1); }
 void e7_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); *(p + 1) = 1; }
 void e7_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = &(*(p + 1)); (void)q_; }
@@ -327,7 +327,7 @@ int e8_read_before(int *p [[ref_to_uninit]]) { return *(2 + p - 1); } // expecte
 void e8_store_before(int *p [[ref_to_uninit]]) { *(2 + p - 1) = 1; }
 void e8_bind_before(int *p [[ref_to_uninit]]) { int *q_ = &(*(2 + p - 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e8_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(&(*(2 + p - 1)), 1); }
-void e8_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(*(2 + p - 1))); }
+void e8_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(*(2 + p - 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int e8_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return *(2 + p - 1); }
 void e8_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); *(2 + p - 1) = 1; }
 void e8_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = &(*(2 + p - 1)); (void)q_; }
@@ -571,7 +571,7 @@ int v7_read_before(int *p [[ref_to_uninit]]) { return *std::next(p); } // expect
 void v7_store_before(int *p [[ref_to_uninit]]) { *std::next(p) = 1; }
 void v7_bind_before(int *p [[ref_to_uninit]]) { int *q_ = &(*std::next(p)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void v7_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(&(*std::next(p)), 1); }
-void v7_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(*std::next(p))); }
+void v7_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(*std::next(p))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int v7_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return *std::next(p); }
 void v7_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); *std::next(p) = 1; }
 void v7_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = &(*std::next(p)); (void)q_; }
@@ -626,7 +626,7 @@ int h3_read_before(std::span<int> s [[ref_to_uninit]]) { return s.front(); } // 
 void h3_store_before(std::span<int> s [[ref_to_uninit]]) { s.front() = 1; }
 void h3_bind_before(std::span<int> s [[ref_to_uninit]]) { int *q_ = &(s.front()); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void h3_credit_before(std::span<int> s [[ref_to_uninit]]) { std::construct_at(&(s.front()), 1); }
-void h3_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(&(s.front())); }
+void h3_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(&(s.front())); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int h3_read_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); return s.front(); }
 void h3_store_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); s.front() = 1; }
 void h3_bind_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); int *q_ = &(s.front()); (void)q_; }
@@ -637,7 +637,7 @@ int h4_read_before(std::span<int> s [[ref_to_uninit]]) { return s[1]; } // expec
 void h4_store_before(std::span<int> s [[ref_to_uninit]]) { s[1] = 1; }
 void h4_bind_before(std::span<int> s [[ref_to_uninit]]) { int *q_ = &(s[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void h4_credit_before(std::span<int> s [[ref_to_uninit]]) { std::construct_at(&(s[1]), 1); }
-void h4_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(&(s[1])); }
+void h4_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(&(s[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int h4_read_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); return s[1]; }
 void h4_store_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); s[1] = 1; }
 void h4_bind_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); int *q_ = &(s[1]); (void)q_; }
@@ -648,7 +648,7 @@ int h5_read_before(std::span<int> s [[ref_to_uninit]]) { return *(s.begin() + 1)
 void h5_store_before(std::span<int> s [[ref_to_uninit]]) { *(s.begin() + 1) = 1; }
 void h5_bind_before(std::span<int> s [[ref_to_uninit]]) { int *q_ = &(*(s.begin() + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void h5_credit_before(std::span<int> s [[ref_to_uninit]]) { std::construct_at(&(*(s.begin() + 1)), 1); }
-void h5_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(&(*(s.begin() + 1))); }
+void h5_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(&(*(s.begin() + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int h5_read_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); return *(s.begin() + 1); }
 void h5_store_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); *(s.begin() + 1) = 1; }
 void h5_bind_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); int *q_ = &(*(s.begin() + 1)); (void)q_; }
@@ -659,7 +659,7 @@ int h6_read_before(std::span<int> s [[ref_to_uninit]]) { return *(s.data() + 1);
 void h6_store_before(std::span<int> s [[ref_to_uninit]]) { *(s.data() + 1) = 1; }
 void h6_bind_before(std::span<int> s [[ref_to_uninit]]) { int *q_ = &(*(s.data() + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void h6_credit_before(std::span<int> s [[ref_to_uninit]]) { std::construct_at(&(*(s.data() + 1)), 1); }
-void h6_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(&(*(s.data() + 1))); }
+void h6_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(&(*(s.data() + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int h6_read_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); return *(s.data() + 1); }
 void h6_store_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); *(s.data() + 1) = 1; }
 void h6_bind_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); int *q_ = &(*(s.data() + 1)); (void)q_; }
@@ -681,18 +681,18 @@ int h8_read_before(std::unique_ptr<int> u [[ref_to_uninit]]) { return *(u.get() 
 void h8_store_before(std::unique_ptr<int> u [[ref_to_uninit]]) { *(u.get() + 1) = 1; }
 void h8_bind_before(std::unique_ptr<int> u [[ref_to_uninit]]) { int *q_ = &(*(u.get() + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void h8_credit_before(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_at(&(*(u.get() + 1)), 1); }
-void h8_destroy_before(std::unique_ptr<int> u [[ref_to_uninit]]) { std::destroy_at(&(*(u.get() + 1))); }
+void h8_destroy_before(std::unique_ptr<int> u [[ref_to_uninit]]) { std::destroy_at(&(*(u.get() + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int h8_read_after(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_at(u.get(), 0); return *(u.get() + 1); } // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
 void h8_store_after(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_at(u.get(), 0); *(u.get() + 1) = 1; }
 void h8_bind_after(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_at(u.get(), 0); int *q_ = &(*(u.get() + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void h8_credit_after(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_at(u.get(), 0); std::construct_at(&(*(u.get() + 1)), 1); }
-void h8_destroy_after(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_at(u.get(), 0); std::destroy_at(&(*(u.get() + 1))); }
+void h8_destroy_after(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_at(u.get(), 0); std::destroy_at(&(*(u.get() + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 // t1, temporary handle: std::span<int>(p, 4)[1]
 int t1_read_before(int *p [[ref_to_uninit]]) { return std::span<int>(p, 4)[1]; } // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
 void t1_store_before(int *p [[ref_to_uninit]]) { std::span<int>(p, 4)[1] = 1; }
 void t1_bind_before(int *p [[ref_to_uninit]]) { int *q_ = &(std::span<int>(p, 4)[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void t1_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(&(std::span<int>(p, 4)[1]), 1); }
-void t1_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(std::span<int>(p, 4)[1])); }
+void t1_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&(std::span<int>(p, 4)[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int t1_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return std::span<int>(p, 4)[1]; }
 void t1_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); std::span<int>(p, 4)[1] = 1; }
 void t1_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = &(std::span<int>(p, 4)[1]); (void)q_; }
@@ -912,7 +912,7 @@ int w3_read_before(int *p [[ref_to_uninit]]) { return *(p + 1); } // expected-er
 void w3_store_before(int *p [[ref_to_uninit]]) { *(p + 1) = 1; }
 void w3_bind_before(int *p [[ref_to_uninit]]) { int *q_ = p + 1; (void)q_; }
 void w3_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(p + 1, 1); }
-void w3_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(p + 1); }
+void w3_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(p + 1); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int w3_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return *(p + 1); }
 void w3_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); *(p + 1) = 1; }
 void w3_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = p + 1; (void)q_; }
@@ -934,7 +934,7 @@ int w5_read_before(std::span<int> s [[ref_to_uninit]]) { return *(s.data() + 1);
 void w5_store_before(std::span<int> s [[ref_to_uninit]]) { *(s.data() + 1) = 1; }
 void w5_bind_before(std::span<int> s [[ref_to_uninit]]) { int *q_ = s.data() + 1; (void)q_; }
 void w5_credit_before(std::span<int> s [[ref_to_uninit]]) { std::construct_at(s.data() + 1, 1); }
-void w5_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(s.data() + 1); }
+void w5_destroy_before(std::span<int> s [[ref_to_uninit]]) { std::destroy_at(s.data() + 1); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int w5_read_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); return *(s.data() + 1); }
 void w5_store_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); *(s.data() + 1) = 1; }
 void w5_bind_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); int *q_ = s.data() + 1; (void)q_; }
@@ -978,7 +978,7 @@ int w9_read_before(int *p [[ref_to_uninit]]) { return *(&p[1]); } // expected-er
 void w9_store_before(int *p [[ref_to_uninit]]) { *(&p[1]) = 1; }
 void w9_bind_before(int *p [[ref_to_uninit]]) { int *q_ = &p[1]; (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void w9_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(&p[1], 1); }
-void w9_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&p[1]); }
+void w9_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(&p[1]); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int w9_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return *(&p[1]); }
 void w9_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); *(&p[1]) = 1; }
 void w9_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = &p[1]; (void)q_; }
@@ -1000,7 +1000,7 @@ int w11_read_before(int *p [[ref_to_uninit]]) { return *(std::next(p)); } // exp
 void w11_store_before(int *p [[ref_to_uninit]]) { *(std::next(p)) = 1; }
 void w11_bind_before(int *p [[ref_to_uninit]]) { int *q_ = std::next(p); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void w11_credit_before(int *p [[ref_to_uninit]]) { std::construct_at(std::next(p), 1); }
-void w11_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(std::next(p)); }
+void w11_destroy_before(int *p [[ref_to_uninit]]) { std::destroy_at(std::next(p)); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 int w11_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); return *(std::next(p)); }
 void w11_store_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); *(std::next(p)) = 1; }
 void w11_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); int *q_ = std::next(p); (void)q_; }
@@ -1034,7 +1034,7 @@ void x3_credit_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4,
 void x3_destroy_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::destroy(a + 1, a + 4); }
 // x4, range: [p + 1, p + 4)
 void x4_credit_before(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p + 1, p + 4, 0); }
-void x4_destroy_before(int *p [[ref_to_uninit]]) { std::destroy(p + 1, p + 4); }
+void x4_destroy_before(int *p [[ref_to_uninit]]) { std::destroy(p + 1, p + 4); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 void x4_credit_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); std::uninitialized_fill(p + 1, p + 4, 0); } // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 void x4_destroy_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); std::destroy(p + 1, p + 4); }
 // f1, range-for: for (... : a)

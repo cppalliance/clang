@@ -6055,11 +6055,12 @@ bool SemaProfiles::isFlowTrackedLeaf(const ShapeLeaf &Leaf, bool AsPointerValue,
   // An element of what a marked pointer, handle, or reference refers to: at a
   // constant index for an ElementRead, judged by the element's own state
   // (P4222R2 §4.6); at any index for a MarkedTarget, judged by the elements a
-  // construction at a known position may have reached.
+  // construction at a known position may have reached, and for a Destroy, by
+  // the elements a destroy reached or left uninitialized.
   bool ElementLeaf =
       Shape->ElementFreePrefix == 0 &&
       ((Use == FlowLeafUse::ElementRead && Shape->ElementIndex) ||
-       (Use == FlowLeafUse::MarkedTarget &&
+       ((Use == FlowLeafUse::MarkedTarget || Use == FlowLeafUse::Destroy) &&
         (Shape->ElementIndex || Shape->VariableIndex)));
   if (Shape->IsThis) {
     const CXXMethodDecl *MD = enclosingInstanceMethod(CurContext);
@@ -6567,8 +6568,8 @@ void SemaProfiles::judgeDestroyUninitByForm(SourceLocation Loc, QualType T,
                                             const Decl *AfterFlowPass,
                                             InitDestroyer Destroyer,
                                             bool AsRange) {
-  // An element of what a pointer or handle refers to is not judged
-  // (designatesReferentElement).
+  // An element of what a pointer or handle refers to is judged by the flow
+  // pass alone (designatesReferentElement).
   if (isHandleType(T) || AsRange) {
     bool Partial = false;
     forEachHandleSourceLeaf(Src,

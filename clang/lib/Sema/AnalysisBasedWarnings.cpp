@@ -1974,6 +1974,14 @@ struct TrackedEntity {
   }
 };
 
+/// True if \p E is storage the body owns: a local array or object
+/// (WholeLocal), or a member of the current object a constructor tracks
+/// whole.
+static bool isOwnedStorage(const TrackedEntity &E) {
+  return E.K == TrackedEntity::Kind::WholeLocal ||
+         (E.K == TrackedEntity::Kind::CurrentObjectMember && E.Whole);
+}
+
 /// True if \p T transitively holds a pointer, reference, or member pointer
 /// -- through record fields, bases, and array elements -- so storage of that
 /// type may denote a tracked member; an incomplete or dependent type may.
@@ -3500,6 +3508,31 @@ struct DefAssignEvent {
   bool ElementsOnly = false;
 };
 
+/// Where a leaf reaches the elements of the storage entity it resolves to
+/// (TrackedStorage::Resolution::ElementIndex): the elements in [Lo, Hi) --
+/// whole with Exact, a member of them otherwise -- or, with a Variable
+/// position, any element.
+struct ElementPosition {
+  unsigned Entity;
+  EventPos Pos;
+  uint32_t Lo = 0, Hi = 0;
+  bool Exact = false;
+};
+
+/// The element position of the resolution \p R, if its leaf names an element
+/// of the storage it resolves to.
+static std::optional<ElementPosition>
+elementPositionOf(const TrackedStorage::Resolution &R) {
+  if (!R.Entity)
+    return std::nullopt;
+  if (R.ElementIndex)
+    return ElementPosition{*R.Entity, EventPos::Interval, *R.ElementIndex,
+                           *R.ElementIndex + R.ElementSpan, R.ElementExact};
+  if (R.VariableIndex)
+    return ElementPosition{*R.Entity, EventPos::Variable};
+  return std::nullopt;
+}
+
 /// The form classification of a binding leaf: the parse-time recognizers'
 /// verdict for a leaf no entity tracks, or the flow state's for a tracked
 /// one.
@@ -3579,6 +3612,11 @@ struct BindingLeaf {
   /// since (judgeBindingSite).
   std::optional<std::pair<uint32_t, uint32_t>> Covers;
   bool CoversNamed = false;
+  /// A destroy site's leaf: the elements of Entity's referent the destroy
+  /// reaches (DestroySite::ElementAffected) -- of a leaf naming elements, those
+  /// it names at a known position, or any from Lo at an unresolved one; of a
+  /// leaf naming the storage whole, the elements it reaches (judgeDestroySite).
+  std::optional<ElementPosition> DestroyAt;
 };
 
 /// A ref_to_uninit binding site derived from a CFG element: the construct's
@@ -3611,31 +3649,6 @@ struct BindingSite {
   /// part (FlowState::RangePart).
   bool Constructs = false;
 };
-
-/// Where a leaf reaches the elements of the storage entity it resolves to
-/// (TrackedStorage::Resolution::ElementIndex): the elements in [Lo, Hi) --
-/// whole with Exact, a member of them otherwise -- or, with a Variable
-/// position, any element.
-struct ElementPosition {
-  unsigned Entity;
-  EventPos Pos;
-  uint32_t Lo = 0, Hi = 0;
-  bool Exact = false;
-};
-
-/// The element position of the resolution \p R, if its leaf names an element
-/// of the storage it resolves to.
-static std::optional<ElementPosition>
-elementPositionOf(const TrackedStorage::Resolution &R) {
-  if (!R.Entity)
-    return std::nullopt;
-  if (R.ElementIndex)
-    return ElementPosition{*R.Entity, EventPos::Interval, *R.ElementIndex,
-                           *R.ElementIndex + R.ElementSpan, R.ElementExact};
-  if (R.VariableIndex)
-    return ElementPosition{*R.Entity, EventPos::Variable};
-  return std::nullopt;
-}
 
 /// A destruction site derived from a call element -- a [[now_uninit]] or
 /// destroy-row argument, an explicit or pseudo-destructor call's object, or the
@@ -3684,6 +3697,10 @@ struct DestroySite {
   /// entity of their storage (ElementPosition): the destroy ends them, a
   /// member of one only in part, and those at a variable index possibly.
   SmallVector<ElementPosition, 1> ElementAffected;
+  /// The type of the objects a call's destroy ends; null for a scope exit or
+  /// an owner's destroy, which end the storage as its own type. Elements are
+  /// judged only in storage of that base element type (judgeDestroySite).
+  QualType Destroyed;
 };
 
 /// A parameter's obligation, judged at the body's normal exits
@@ -3957,6 +3974,13 @@ struct FlowState {
     /// assertion since: a marked binding that does not construct it is
     /// accepted (judgeBindingSite).
     RangePart = 1u << 13,
+    /// Storage: an element destroyed, on some path, at an index the analysis
+    /// does not resolve, or from a known one to an end it does not see, with
+    /// no write of the storage or an element of it, reset, escape, or reseat
+    /// since -- a whole destroy destroys it again. An Element: possibly the
+    /// one such a destroy ended, with no store of it since -- not judged
+    /// uninitialized at a whole destroy (judgeDestroySite).
+    VarDestroyed = 1u << 14,
   };
   /// The flags the join intersects; it unites the others.
   static constexpr uint16_t JoinIntersects =
@@ -4322,6 +4346,19 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
   Out.push_back(V);
 }
 
+/// True if the destroy \p Site names elements of the storage entity \p R:
+/// it ends objects of R's base element type, or a scope exit or an owner ends
+/// R as its own type. A destroy of an object of another type (one in a byte
+/// buffer) ends the storage whole.
+static bool destroysElementsOf(const DestroySite &Site, unsigned R,
+                               const TrackedStorage &Storage) {
+  return Site.Destroyed.isNull() ||
+         designationCovers(
+             Storage.Ctx, SemaProfiles::designationBaseElement(Site.Destroyed),
+             SemaProfiles::designationBaseElement(Storage.Entities[R].Type),
+             /*RawExempt=*/false);
+}
+
 /// Judge a destroy site against \p St. Storage destroyed on some path and not
 /// stored since (every leaf's entity MayDestroyed; a leaf no entity tracks is
 /// never destroyed) is double_destroy, since that path destroys it twice
@@ -4331,67 +4368,164 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
 /// destroy of storage uninitialized on every path, or of a Mixed combination
 /// of arms (P4222R2 §4.9), is destroy_uninit: destruction makes an object
 /// uninitialized, so a first destroy of never-constructed storage is as much
-/// an access to raw memory as a second one (P4222R2 §4.4).
+/// an access to raw memory as a second one (P4222R2 §4.4). Elements are
+/// judged like their storage (P4222R2 §4.6): a leaf naming elements at a known
+/// position by those elements, an unresolved one by any element destroyed
+/// from its first and by the storage, and a leaf naming the storage whole
+/// also by the elements it reaches and by an element destroyed at an
+/// unresolved position (FlowState::VarDestroyed); see
+/// ProfilesFrameworkInternals.rst, "Flow-Tracked Storage (std::init)".
 static void judgeDestroySite(const DestroySite &Site, const FlowState &St,
                              const TrackedStorage &Storage,
                              SmallVectorImpl<PendingViolation> &Out) {
   bool AllDestroyed = true;
   std::optional<LeafState> Acc;
+  auto Add = [&](LeafState S) { Acc = Acc ? combineLeafStates(*Acc, S) : S; };
+  // The state of the entity \p I, an element of the storage \p R or the
+  // storage itself, as a destroy takes it: Unknown where a marked pointer
+  // member's entry assertion, or a local's escape, is all that is known.
+  auto StateOf = [&](unsigned I, unsigned R) {
+    if (St.has(I, FlowState::EntryAsserted) ||
+        St.has(R, FlowState::EntryAsserted) || St.has(R, FlowState::Esc))
+      return LeafState::Unknown;
+    if (St.has(I, FlowState::Must))
+      return LeafState::Initialized;
+    return St.has(I, FlowState::May) ? LeafState::Unknown
+                                     : LeafState::Uninitialized;
+  };
   for (const BindingLeaf &L : Site.Leaves) {
-    // Through an offset handle the destroy reaches an element, which is not
-    // judged (SemaProfiles::designatesReferentElement).
-    if (L.Entity && St.has(*L.Entity, FlowState::Offset))
-      continue;
     if (L.Range.first != L.Range.second) {
       for (unsigned I = L.Range.first; I != L.Range.second; ++I)
         AllDestroyed &= St.has(I, FlowState::MayDestroyed);
       if (L.DestroyedOnly) {
-        Acc = Acc ? combineLeafStates(*Acc, LeafState::Unknown)
-                  : LeafState::Unknown;
+        Add(LeafState::Unknown);
         continue;
       }
-    } else {
-      std::optional<unsigned> R =
-          L.Entity ? referent(*L.Entity, St, Storage) : std::nullopt;
-      // A leaf naming a SubMember of the storage exactly destroys that member
-      // alone, and is judged by its state.
-      if (R && !L.WholeLeaf && L.Sub.Exact)
-        if (std::optional<unsigned> Sub = Storage.subEntity(*R, L.Sub)) {
-          AllDestroyed &= St.has(*Sub, FlowState::MayDestroyed);
-          LeafState S = St.has(*Sub, FlowState::Must) ? LeafState::Initialized
-                        : !St.has(*Sub, FlowState::May)
-                            ? LeafState::Uninitialized
-                            : LeafState::Unknown;
-          Acc = Acc ? combineLeafStates(*Acc, S) : S;
+      Add(leafState(L, St, Storage, /*EveryPath=*/false, /*WithSubs=*/false));
+      continue;
+    }
+    std::optional<unsigned> R =
+        L.Entity ? referent(*L.Entity, St, Storage) : std::nullopt;
+    if (!R) {
+      AllDestroyed = false;
+      Add(L.Entity ? LeafState::Unknown : L.State);
+      continue;
+    }
+    // An object of another type in a byte buffer is judged by the buffer.
+    auto [First, Last] = Storage.Entities[*R].Elems;
+    std::optional<ElementPosition> At = L.DestroyAt;
+    bool Elementwise = destroysElementsOf(Site, *R, Storage);
+    if (!Elementwise) {
+      First = Last;
+      At.reset();
+    }
+    // Through an offset handle, or at a position the analysis does not
+    // resolve, the destroy may reach any element from its first: one
+    // destroyed already, or the storage's state.
+    bool Offset = St.has(*L.Entity, FlowState::Offset);
+    if (Offset ||
+        (!L.WholeLeaf && At &&
+         (At->Pos == EventPos::Variable || At->Pos == EventPos::OpenEnded))) {
+      uint64_t Lo = !Offset && At ? At->Lo : 0;
+      bool Destroyed = St.has(*R, FlowState::MayDestroyed);
+      // Uninitialized where the storage and every element it may reach are.
+      LeafState S = StateOf(*R, *R);
+      for (unsigned I = First; I != Last; ++I) {
+        if (Storage.Entities[I].Index < Lo)
           continue;
-        }
-      // At its scope exit, a member of a local that escaped after the
-      // member's destroy may have been reconstructed since. A destroy of the
-      // storage whole destroys again a SubMember a destroy ended on some
-      // path and nothing reconstructed.
-      bool Destroyed = R && St.has(*R, FlowState::MayDestroyed);
-      if (R && L.WholeLeaf)
-        for (unsigned I = Storage.Entities[*R].Subs.first,
-                      N = Storage.Entities[*R].Subs.second;
-             I != N && !Destroyed; ++I)
-          Destroyed = St.has(I, FlowState::MayDestroyed);
-      AllDestroyed &=
-          Destroyed &&
-          !(Site.Destroyer == SemaProfiles::InitDestroyer::ScopeExit &&
-            St.has(*R, FlowState::Esc));
-      // A marked pointer member's entry assertion alone is no evidence that
-      // a destroy takes uninitialized storage, nor is the state of a member
-      // of an escaped local.
-      if (R && (St.has(*R, FlowState::EntryAsserted) ||
-                St.has(*R, FlowState::Esc))) {
-        Acc = Acc ? combineLeafStates(*Acc, LeafState::Unknown)
-                  : LeafState::Unknown;
+        Destroyed |= St.has(I, FlowState::MayDestroyed);
+        if (S == LeafState::Uninitialized &&
+            StateOf(I, *R) != LeafState::Uninitialized)
+          S = LeafState::Unknown;
+      }
+      AllDestroyed &= Destroyed;
+      Add(S);
+      continue;
+    }
+    // The elements [Lo, Hi) a known position reaches, or that a leaf naming
+    // the storage whole does (every element without a position).
+    uint64_t Lo = 0, Hi = UINT64_MAX;
+    if (At && (At->Pos == EventPos::Interval || At->Pos == EventPos::ToEnd)) {
+      Lo = At->Lo;
+      if (At->Pos == EventPos::Interval)
+        Hi = At->Hi;
+    }
+    if (At && !L.WholeLeaf) {
+      // Each element the position reaches, and the storage for those it
+      // has no Element entity for.
+      bool Destroyed = false;
+      std::optional<LeafState> S;
+      uint64_t Named = 0;
+      for (unsigned I = First; I != Last; ++I) {
+        uint64_t K = Storage.Entities[I].Index;
+        if (K < Lo || K >= Hi)
+          continue;
+        ++Named;
+        Destroyed |= St.has(I, FlowState::MayDestroyed);
+        S = S ? combineLeafStates(*S, StateOf(I, *R)) : StateOf(I, *R);
+      }
+      std::optional<uint64_t> N =
+          Hi != UINT64_MAX ? std::optional(Hi) : Storage.extentOf(*R);
+      if (!N || Named < (*N > Lo ? *N - Lo : 0)) {
+        Destroyed |= St.has(*R, FlowState::MayDestroyed);
+        S = S ? combineLeafStates(*S, StateOf(*R, *R)) : StateOf(*R, *R);
+      }
+      AllDestroyed &= Destroyed;
+      Add(S.value_or(LeafState::Unknown));
+      continue;
+    }
+    // A leaf naming a SubMember of the storage exactly destroys that member
+    // alone, and is judged by its state.
+    if (!L.WholeLeaf && L.Sub.Exact)
+      if (std::optional<unsigned> Sub = Storage.subEntity(*R, L.Sub)) {
+        AllDestroyed &= St.has(*Sub, FlowState::MayDestroyed);
+        Add(St.has(*Sub, FlowState::Must)   ? LeafState::Initialized
+            : !St.has(*Sub, FlowState::May) ? LeafState::Uninitialized
+                                            : LeafState::Unknown);
         continue;
       }
+    // At its scope exit, a member of a local that escaped after the
+    // member's destroy may have been reconstructed since. A destroy of the
+    // storage whole destroys again a SubMember a destroy ended on some
+    // path and nothing reconstructed, an element it reaches likewise, and,
+    // reaching every element, one destroyed at an unresolved position.
+    bool Destroyed = St.has(*R, FlowState::MayDestroyed);
+    bool AnyUninitElement = false;
+    if (L.WholeLeaf) {
+      for (unsigned I = Storage.Entities[*R].Subs.first,
+                    N = Storage.Entities[*R].Subs.second;
+           I != N && !Destroyed; ++I)
+        Destroyed = St.has(I, FlowState::MayDestroyed);
+      std::optional<uint64_t> N = Storage.extentOf(*R);
+      bool Every = Lo == 0 && (Hi == UINT64_MAX || (N && Hi >= *N));
+      Destroyed |= Elementwise && Every && St.has(*R, FlowState::VarDestroyed);
+      for (unsigned I = First; I != Last; ++I) {
+        uint64_t K = Storage.Entities[I].Index;
+        if (K < Lo || K >= Hi)
+          continue;
+        Destroyed |= St.has(I, FlowState::MayDestroyed);
+        AnyUninitElement |=
+            !St.has(I, FlowState::Must) && !St.has(I, FlowState::VarDestroyed);
+      }
+    }
+    AllDestroyed &= Destroyed && !(Site.Destroyer ==
+                                       SemaProfiles::InitDestroyer::ScopeExit &&
+                                   St.has(*R, FlowState::Esc));
+    // A marked pointer member's entry assertion alone is no evidence that
+    // a destroy takes uninitialized storage, nor is the state of a member
+    // of an escaped local.
+    if (St.has(*R, FlowState::EntryAsserted) || St.has(*R, FlowState::Esc)) {
+      Add(LeafState::Unknown);
+      continue;
     }
     LeafState S =
         leafState(L, St, Storage, /*EveryPath=*/false, /*WithSubs=*/false);
-    Acc = Acc ? combineLeafStates(*Acc, S) : S;
+    // Dense owned storage named whole holds an element not initialized on
+    // every path (P4222R2 §9.2).
+    if (L.WholeLeaf && AnyUninitElement && Storage.Entities[*R].Dense &&
+        isOwnedStorage(Storage.Entities[*R]))
+      S = LeafState::Uninitialized;
+    Add(S);
   }
   // An owner null on some path destroys nothing on it (FlowState::MayNull).
   if (Site.Owner && St.has(*Site.Owner, FlowState::MayNull))
@@ -4507,7 +4641,8 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
   auto Write = [&](unsigned I) {
     St.update(I, FlowState::Must | FlowState::May,
               FlowState::MayUnassigned | FlowState::MayDestroyed |
-                  FlowState::EntryAsserted | FlowState::MembersPending);
+                  FlowState::VarDestroyed | FlowState::EntryAsserted |
+                  FlowState::MembersPending);
   };
   // The storage a Write or MayWrite reaches: Idx's referent, when the
   // designation covers it (a Pointee's own anonymous referent was checked at
@@ -4580,7 +4715,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
               FlowState::Must | FlowState::May | FlowState::WholeRange |
                   Constructed,
               FlowState::MayUnassigned | FlowState::MayDestroyed |
-                  FlowState::EntryAsserted);
+                  FlowState::VarDestroyed | FlowState::EntryAsserted);
   };
   // Write the Element entities of the storage \p R that a Write or MayWrite
   // \p Ev reaches (EventPos) -- may-write them with \p May, through an
@@ -4685,7 +4820,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
                     ? FlowState::PartConstructed
                     : FlowState::Constructed,
                 SemaProfiles::isRawStorageType(Storage.Entities[*R].Type)
-                    ? FlowState::MayDestroyed
+                    ? FlowState::MayDestroyed | FlowState::VarDestroyed
                     : 0);
   };
   for (const DefAssignEvent &Ev : BlockEvents) {
@@ -4703,6 +4838,9 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         std::optional<unsigned> R = referent(Ev.Idx, St, Storage);
         if (!R)
           break;
+        // A write of an element may construct again one a destroy at an
+        // unresolved position ended (FlowState::VarDestroyed).
+        St.update(*R, 0, FlowState::VarDestroyed);
         if (Ev.Designated.isNull() ||
             designationCovers(
                 Storage.Ctx, Ev.Designated,
@@ -4719,6 +4857,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         // Through an offset handle a credit reaches part of the referent.
         if (St.has(Ev.Idx, FlowState::Offset)) {
           WriteStorage(Ev, *R, MayWrite);
+          St.update(*R, 0, FlowState::VarDestroyed);
           break;
         }
         WriteStorage(Ev, *R, Write);
@@ -4758,6 +4897,7 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
           break;
         }
         WriteStorage(Ev, *R, MayWrite);
+        St.update(*R, 0, FlowState::VarDestroyed);
         WriteElements(
             Ev, *R,
             /*May=*/Ev.Range == RangeCredit::None ||
@@ -4767,8 +4907,8 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
     case DefAssignEventKind::Copy: {
       constexpr uint16_t Copied =
           FlowState::Must | FlowState::May | FlowState::MayUnassigned |
-          FlowState::Esc | FlowState::MayDestroyed | FlowState::EntryAsserted |
-          FlowState::MembersPending | ConstructBits;
+          FlowState::Esc | FlowState::MayDestroyed | FlowState::VarDestroyed |
+          FlowState::EntryAsserted | FlowState::MembersPending | ConstructBits;
       // An element of the copy takes the state of the source as a whole.
       uint16_t Source = St.bits(Ev.Aux) & Copied;
       ForEachElement(Ev.Idx, 0, UINT64_MAX,
@@ -4791,6 +4931,17 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         break;
       if (Violations && Site.Judged)
         judgeDestroySite(Site, St, Storage, *Violations);
+      // The position at which a leaf naming the storage \p A whole reaches
+      // its elements exactly (destroy_at(p), the start object;
+      // std::destroy_n(p, 4)), if any: the elements it does not reach keep
+      // their state.
+      auto ExactReach = [&](unsigned A) -> const ElementPosition * {
+        for (const ElementPosition &P : Site.ElementAffected)
+          if (P.Entity == A && ((P.Pos == EventPos::Interval && P.Exact) ||
+                                P.Pos == EventPos::ToEnd))
+            return &P;
+        return nullptr;
+      };
       for (unsigned A : Site.Affected) {
         std::optional<unsigned> R = referent(A, St, Storage);
         if (!R)
@@ -4807,7 +4958,40 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
           Set |= FlowState::May;
         else
           Clear |= FlowState::May | FlowState::Esc | ConstructBits;
-        WithParts(*R, [&](unsigned I) { St.update(I, Set, Clear); });
+        const ElementPosition *P =
+            destroysElementsOf(Site, *R, Storage) ? ExactReach(A) : nullptr;
+        if (!P) {
+          WithParts(*R, [&](unsigned I) { St.update(I, Set, Clear); });
+          continue;
+        }
+        // Elements that each have an Element entity carry the destroy: the
+        // storage, which stands for the elements it has none for, is no
+        // longer initialized nor constructed at its start, but not destroyed.
+        uint64_t Covered = 0;
+        for (unsigned I = Storage.Entities[*R].Elems.first,
+                      N = Storage.Entities[*R].Elems.second;
+             I != N; ++I)
+          Covered +=
+              Storage.Entities[I].Index >= P->Lo &&
+              (P->Pos == EventPos::ToEnd || Storage.Entities[I].Index < P->Hi);
+        std::optional<uint64_t> Extent = Storage.extentOf(*R);
+        if (P->Pos == EventPos::ToEnd || Covered != uint64_t(P->Hi) - P->Lo ||
+            (Extent && P->Lo == 0 && P->Hi >= *Extent)) {
+          WithSubs(*R, [&](unsigned I) { St.update(I, Set, Clear); });
+          continue;
+        }
+        St.update(*R, FlowState::MayUnassigned,
+                  FlowState::Must | FlowState::EntryAsserted |
+                      FlowState::MembersPending | FlowState::WholeRange |
+                      FlowState::RangePart |
+                      (Site.Conditional || P->Lo
+                           ? 0
+                           : uint16_t(FlowState::Constructed)));
+        if (P->Lo == 0)
+          for (unsigned I = Storage.Entities[*R].Subs.first,
+                        N = Storage.Entities[*R].Subs.second;
+               I != N; ++I)
+            St.update(I, Set, Clear);
       }
       if (!Site.Conditional)
         for (unsigned A : Site.StartAffected)
@@ -4816,9 +5000,11 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
             St.update(*R, 0, FlowState::Constructed | FlowState::WholeRange);
       // The elements a leaf names end as the storage a whole destroy ends; a
       // member of one ends that element's initialization; through an offset
-      // handle, or at a variable index, any element may have ended. Elements
-      // ended at a known position leave the range no longer initialized
-      // whole (RangeBreak).
+      // handle, or at a variable index, any element may have ended, and the
+      // storage holds an element destroyed at an unresolved position
+      // (VarDestroyed). Elements ended at a known position leave the range no
+      // longer initialized whole (RangeBreak), and an owned array no longer
+      // initialized.
       for (const ElementPosition &P : Site.ElementAffected) {
         std::optional<unsigned> R = referent(P.Entity, St, Storage);
         if (!R)
@@ -4829,13 +5015,24 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         bool Offset = St.has(P.Entity, FlowState::Offset);
         if (P.Pos == EventPos::Variable || P.Pos == EventPos::OpenEnded ||
             Offset) {
+          // A whole destroy of the same storage ended every element.
+          if (!Offset && llvm::is_contained(Site.Affected, P.Entity))
+            continue;
           uint64_t Lo = P.Pos == EventPos::OpenEnded && !Offset ? P.Lo : 0;
+          St.update(*R, FlowState::VarDestroyed,
+                    FlowState::Must | FlowState::WholeRange);
           ForEachElement(*R, Lo, UINT64_MAX, [&](unsigned I) {
-            St.update(I, Set | FlowState::May, Clear);
+            St.update(I,
+                      FlowState::MayUnassigned | FlowState::May |
+                          FlowState::VarDestroyed,
+                      Clear);
           });
           continue;
         }
-        St.update(*R, 0, FlowState::WholeRange);
+        St.update(
+            *R, 0,
+            FlowState::WholeRange |
+                (isOwnedStorage(Storage.Entities[*R]) ? FlowState::Must : 0));
         if (!P.Exact) {
           Set = FlowState::MayUnassigned;
           Clear = FlowState::Must;
@@ -4895,8 +5092,8 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
                                                    : FlowState::MayUnassigned,
                     FlowState::Must | FlowState::May |
                         FlowState::MayUnassigned | FlowState::MayDestroyed |
-                        FlowState::EntryAsserted | FlowState::MembersPending |
-                        ConstructBits);
+                        FlowState::VarDestroyed | FlowState::EntryAsserted |
+                        FlowState::MembersPending | ConstructBits);
         });
         break;
       case ReseatTarget::Entity:
@@ -4945,8 +5142,8 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         WithParts(*R, [&](unsigned I) {
           St.update(I, FlowState::May | FlowState::MayUnassigned,
                     FlowState::Must | FlowState::MayDestroyed |
-                        FlowState::EntryAsserted | FlowState::MembersPending |
-                        ConstructBits);
+                        FlowState::VarDestroyed | FlowState::EntryAsserted |
+                        FlowState::MembersPending | ConstructBits);
         });
       break;
     case DefAssignEventKind::RangeBreak:
@@ -4958,8 +5155,9 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         WithParts(R, [&](unsigned I) {
           St.update(I, FlowState::MayUnassigned,
                     FlowState::Must | FlowState::May | FlowState::Esc |
-                        FlowState::MayDestroyed | FlowState::EntryAsserted |
-                        FlowState::MembersPending | ConstructBits);
+                        FlowState::MayDestroyed | FlowState::VarDestroyed |
+                        FlowState::EntryAsserted | FlowState::MembersPending |
+                        ConstructBits);
         });
       break;
     case DefAssignEventKind::AggregateEscape:
@@ -6067,8 +6265,10 @@ bool ArgumentEffects::resolveArg(const Expr *Arg, QualType ParamTy,
           AsPointerValue && Op)
         G = SemaProfiles::ignoreTransparentCasts(Op, Leaf.Arms);
       L.Whole = Storage.wholeObject(G, Leaf.Arms);
+      // A destroyed element resolves to its storage's elements alone.
       if (L.Tracked && !L.R.Entity && L.Part.first == L.Part.second &&
-          L.Whole.first == L.Whole.second)
+          L.Whole.first == L.Whole.second &&
+          !(L.ElementAt && Use == SemaProfiles::FlowLeafUse::Destroy))
         noteUnresolvedFlowLeaf(UnresolvedLeaves, Leaf.E);
       BasePath CastPath(OuterPath);
       SemaProfiles::peelBaseCasts(Leaf.E, CastPath, Leaf.Arms);
@@ -6131,8 +6331,11 @@ bool ArgumentEffects::resolveArg(const Expr *Arg, QualType ParamTy,
               L.R.AtStart = false;
               L.ElementAt = ElementPosition{*L.R.Entity, EventPos::Variable};
             }
+            // A destroyed element resolves to its storage's elements alone.
             if (HL.M == HandleLeaf::Mode::Range && !L.R.Entity &&
-                L.Whole.first == L.Whole.second) {
+                L.Whole.first == L.Whole.second &&
+                !(L.Tracked && L.ElementAt &&
+                  Use == SemaProfiles::FlowLeafUse::Destroy)) {
               Leaves.pop_back();
               SemaProfiles::forEachHandleSourceLeaf(
                   Leaf.E,
@@ -6362,26 +6565,58 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
     // parse-time funnel judged by form with the site's other leaves.
     bool AnyLocalWhole = false;
     Site.Conditional = !ArgumentEffects::nameOneStorage(Leaves);
+    Site.Destroyed =
+        T->isPointerType() ? T->getPointeeType() : T.getNonReferenceType();
+    if (SemaProfiles::isHandleType(Site.Destroyed))
+      if (QualType VT = SemaProfiles::rangeValueType(T); !VT.isNull())
+        Site.Destroyed = VT;
+    if (Site.Destroyed->isDependentType())
+      Site.Destroyed = QualType();
     for (const ArgLeaf &L : Leaves) {
       if (L.Tracked)
         JudgedLeaves.insert(L.E);
       // A range destroy ends the elements its bounds cover, and otherwise may
       // end every element from the first it names.
-      if (std::optional<ElementPosition> At = L.ElementAt) {
+      std::optional<ElementPosition> At = L.ElementAt;
+      // A leaf naming the storage whole reaches the object at its start when
+      // the destroy ends one object, and the elements its bounds cover.
+      if (!At && L.R.Entity && !L.R.Subobject && !L.Element) {
+        if (OneObject) {
+          if (std::optional<uint64_t> N =
+                  Storage.spanOf(Storage.Entities[*L.R.Entity].Type))
+            At = ElementPosition{*L.R.Entity, EventPos::Interval, 0,
+                                 uint32_t(*N), /*Exact=*/true};
+        } else if (Range && Range->Entity == *L.R.Entity &&
+                   (Range->Pos == EventPos::Interval ||
+                    Range->Pos == EventPos::ToEnd)) {
+          At = Range;
+        }
+      }
+      if (At) {
         if (!OneObject && Range && Range->Entity == At->Entity &&
             (Range->Pos == EventPos::Interval || Range->Pos == EventPos::ToEnd))
           At = Range;
         else if (!OneObject && At->Pos == EventPos::Interval)
           At = ElementPosition{At->Entity, EventPos::OpenEnded, At->Lo};
         Site.ElementAffected.push_back(*At);
+        // The judgment follows a known position naming whole elements, or an
+        // unresolved one.
+        if (At->Pos == EventPos::Interval && !At->Exact)
+          At.reset();
       }
-      // An element of what a pointer or handle refers to is not judged and
-      // destroys no storage (SemaProfiles::designatesReferentElement), but a
-      // marked handle's or reference's range is no longer whole.
+      // An element of what a pointer or handle refers to is judged by the
+      // elements it names and destroys no storage, and a marked handle's or
+      // reference's range is no longer whole.
       if (L.Element) {
         if (L.Container)
           BlockEvents.push_back(
               {DefAssignEventKind::RangeBreak, *L.Container, CallLike});
+        if (L.Tracked && At) {
+          BindingLeaf Leaf;
+          Leaf.Entity = At->Entity;
+          Leaf.DestroyAt = At;
+          Site.Leaves.push_back(Leaf);
+        }
         continue;
       }
       // The parse-time funnel judged a construction alias, an unmarked
@@ -6394,6 +6629,8 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
         Leaf.Entity = L.R.Entity;
         Leaf.WholeLeaf = !L.R.Subobject;
         Leaf.Sub = L.R.Sub;
+        if (At && At->Entity == *L.R.Entity)
+          Leaf.DestroyAt = At;
         bool Start =
             L.R.Subobject ? L.R.AtStart : Storage.Entities[*L.R.Entity].AtStart;
         SmallVectorImpl<unsigned> &Into =
@@ -6402,9 +6639,11 @@ appendLifecycleCallEvents(Sema &S, const Decl *D, const Expr *CallLike,
         // type there.
         if (Start && !L.R.Subobject)
           if (std::optional<uint64_t> N =
-                  Storage.spanOf(Storage.Entities[*L.R.Entity].Type))
+                  Storage.spanOf(Storage.Entities[*L.R.Entity].Type)) {
             Site.ElementAffected.push_back(
                 {*L.R.Entity, EventPos::Interval, 0, (uint32_t)*N, true});
+            Leaf.DestroyAt = Site.ElementAffected.back();
+          }
         if ((!L.R.Subobject || Start) && !llvm::is_contained(Into, *L.R.Entity))
           Into.push_back(*L.R.Entity);
         // A SubMember named exactly is destroyed alone.
@@ -7365,6 +7604,19 @@ static void extractStdInitEvents(
       BindingLeaf Leaf;
       Leaf.Entity = Idx;
       Leaf.WholeLeaf = true;
+      // An owner of one object destroys the object at its referent's start.
+      const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+          OwnerT.getNonReferenceType()->getAsCXXRecordDecl());
+      if (CTSD && CTSD->getTemplateArgs().size() != 0 &&
+          CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+          !CTSD->getTemplateArgs()[0].getAsType()->isArrayType())
+        if (std::optional<uint64_t> N =
+                Storage.spanOf(Storage.Entities[Idx].Type)) {
+          ElementPosition Start{Idx, EventPos::Interval, 0, uint32_t(*N),
+                                /*Exact=*/true};
+          Leaf.DestroyAt = Start;
+          Site.ElementAffected.push_back(Start);
+        }
       Site.Leaves.push_back(Leaf);
       Site.Affected.push_back(Idx);
       DSites.push_back(std::move(Site));

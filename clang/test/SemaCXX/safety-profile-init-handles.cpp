@@ -1117,17 +1117,18 @@ void destroy_unconstructed(std::span<WD> s [[ref_to_uninit]],
 }
 
 // A destroy of an element of the referent -- through an offset iterator, an
-// element accessor, or pointer arithmetic -- is not judged and kills nothing
+// element accessor, or pointer arithmetic -- is judged by the elements it
+// reaches
 void destroy_elements(std::span<WD> s [[ref_to_uninit]]) {
-  std::destroy(s.begin() + 1, s.end());
+  std::destroy(s.begin() + 1, s.end()); // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function under profile 'std::init'}}
   auto it [[ref_to_uninit]] = s.begin();
   ++it;
-  std::destroy_at(&*it);
-  std::destroy_at(&s[1]);
-  std::destroy_at(s.data() + 1);
+  std::destroy_at(&*it); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function under profile 'std::init'}}
+  std::destroy_at(&s[1]); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function under profile 'std::init'}}
+  std::destroy_at(s.data() + 1); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function under profile 'std::init'}}
   std::uninitialized_value_construct(s.begin(), s.end());
   std::destroy(s.begin() + 1, s.end());
-  std::destroy(s.begin(), s.end());
+  std::destroy(s.begin(), s.end()); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function under profile 'std::init'}}
 }
 
 // [[now_uninit]] takes a handle parameter

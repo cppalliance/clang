@@ -884,8 +884,8 @@ public:
   /// an element of what a pointer or handle refers to rather than the whole
   /// referent: a subscript, pointer arithmetic (but by a literal 0), an
   /// offsetting Derive call, or a handle's element accessor or offset handle,
-  /// taking the arms listed in \p Arms. A destroy of such an element is not
-  /// judged, as a credit of it earns nothing.
+  /// taking the arms listed in \p Arms. A destroy of such an element is
+  /// judged by its element's flow state alone, never by form.
   static bool designatesReferentElement(const Expr *E, bool AsPointerValue,
                                         ArrayRef<const Expr *> Arms = {});
 

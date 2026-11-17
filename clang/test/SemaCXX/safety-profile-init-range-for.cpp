@@ -167,13 +167,14 @@ void store_reads_element() {
     x = x + 1;
 }
 
-// A body naming the range is not recognized
+// A body naming the range is not recognized; its destroy of a[0] repeats on
+// the next iteration
 void body_names_range() {
   int a [[uninit]] [4];
   for (int &x : a) { // expected-error {{reference to uninitialized memory must be marked '[[ref_to_uninit]]' under profile 'std::init'}}
     x = 0;
     use(sizeof a);
-    std::destroy_at(&a[0]); // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function under profile 'std::init'}}
+    std::destroy_at(&a[0]); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function under profile 'std::init'}}
   }
 }
 

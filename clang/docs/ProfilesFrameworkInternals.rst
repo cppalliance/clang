@@ -1689,18 +1689,30 @@ than the storage's base element, possibly every element from there; one at a
 variable index reaches every element possibly and constructs none, through a
 marker too.  Any other
 event on the storage -- a kill, a whole destroy, a reset, an escape, a
-reseat, a marked binding's assertion -- reaches every element.  A destroy at
-a constant index ends the elements it names, of a member of one that
-element's initialization, and at a variable index any element possibly
+reseat, a marked binding's assertion -- reaches every element, but a destroy
+naming the object at a pointer's start (``std::destroy_at(p)``, an owner of
+one object), or a range of constant bounds from it, reaches those elements
+alone: where each has an element entity, they carry the destroy, and the
+storage, which stands for the elements it has none for, is left
+uninitialized but not destroyed, so a destroy of another element after it is
+no second one.  A destroy at a constant
+index ends the elements it names, of a member of one that element's
+initialization, and at a variable index any element possibly
 (``DestroySite::ElementAffected``); a range destroy -- ``std::destroy``,
 ``std::destroy_n``, an array ``delete``, a ``[[now_uninit]]`` function --
 ends the elements its bounds cover (``rangeElements``, below), and otherwise
 possibly every element from the first it names.  An element destroy at a
-known position also clears its storage's ``WholeRange``.  An event through a
-pointer reaches the elements of the storage it refers to there
-(``referent``): one that storage has no element for reaches the storage
-only.  A construction at
-a constant index adds an event that reaches the elements it names alone
+known position also clears its storage's ``WholeRange``, and an owned
+array's ``Must``.  One at an unresolved position -- a variable index, an
+offset handle, an end the analysis does not see -- sets no element's
+``MayDestroyed``: it marks the elements it may reach, and the storage,
+``FlowState::VarDestroyed``, and clears the storage's ``Must`` and
+``WholeRange``; a write of the storage or of an element clears the
+storage's ``VarDestroyed``, a certain write of an element that element's.
+An event through a pointer reaches the elements of the storage it refers to
+there (``referent``): one that storage has no element for reaches the
+storage only.  A construction at a constant index adds an event that reaches
+the elements it names alone
 (``DefAssignEvent::ElementsOnly``) beside its storage's own.  A known row's
 range (``rangeElements``) reaches an *interval* of elements when its end,
 count, or source length is a constant position of the storage its first
@@ -1752,8 +1764,32 @@ judged once, as a construction from its pointer's start: the body reaches
 the storage only there, so the state that statement sees is the one the loop
 enters with, and the loop constructs from the start -- judged per iteration
 at a variable index, it would pass as an append after a range credit
-(``RangePart``, a fill or an earlier such loop).  The remaining blind spots
-are listed in `Known Gaps (std::init)`_.
+(``RangePart``, a fill or an earlier such loop).  Destroys are judged by the
+elements they reach as constructions are (``judgeDestroySite``; P4222R2
+§4.4, §4.6): one at a known position by the elements it names --
+``double_destroy`` where one was destroyed and not stored since,
+``destroy_uninit`` where one is uninitialized on every path, what a marker
+refers to included but for an entry assertion -- and by its storage for the
+indices it has no element entity for; one at an unresolved position is
+``double_destroy`` where the storage or an element from its first was
+destroyed, and ``destroy_uninit`` where the storage and every such element
+are uninitialized on every path.  ``VarDestroyed`` keeps the unresolved
+destroys out of those judgments, as P4222R2 §4.6 states only the order of a
+variable index after a known one: another unresolved destroy, or a later one
+at a known position, may name a different element.  A destroy naming the
+storage whole is ``double_destroy`` also where an element it reaches was
+destroyed, or, reaching every element, where the storage is
+``VarDestroyed``: the element an unresolved destroy ended lies inside the
+whole, so the double is certain unless a write since may have constructed it
+again.  Dense owned storage named whole is uninitialized where an element is
+not initialized on every path (P4222R2 §9.2's every path, per element) and
+was not possibly destroyed at an unresolved position, whose state the
+judgment does not know.  A destroy names elements only of storage of the base
+element type it destroys (``DestroySite::Destroyed``): an object of another
+type in a byte buffer is judged by the buffer.  A recognized destroy loop's
+first statement is judged per iteration: its destroys at a variable index
+mark no element destroyed, so each iteration is judged as the first.  The
+remaining blind spots are listed in `Known Gaps (std::init)`_.
 
 
 .. _profiles-init-known-gaps:
@@ -2206,7 +2242,12 @@ Missed Diagnostics
   on an affirmative classification), and so is a destroy after a merely
   *conditional* store: storage initialized on some path is accepted, short
   of the paper's "for acceptance all alternatives must provide the desired
-  solution" (P4222R2 §9.2).  Reads are stricter: a destroy on any path
+  solution" (P4222R2 §9.2) -- but for the elements of an owned array of at
+  most 16 elements, each judged on every path when the array is destroyed
+  whole.  The scope exit of a larger array, or of one whose elements the body
+  does not name at constant indices, is judged by the array's state, so an
+  element never constructed is destroyed without a diagnostic while another
+  was constructed on some path.  Reads are stricter: a destroy on any path
   spoils a read at the join (P4222R2 §1.3); acceptance errs away from false
   positives, reads toward the paper.
 - A reinitializer's exemption from ``destroy_uninit`` is call-wide, so its
@@ -2240,16 +2281,17 @@ Missed Diagnostics
   argument whatever the override's body does.
 - A coroutine is not judged by rule ``must_init``: its parameters live in its
   frame, as for its by-value parameters' exit destroys.
-- A destroy of an element of what a marked pointer or handle refers to --
-  ``std::destroy_at(&p[i])``, ``std::destroy_at(p + i)``,
-  ``std::destroy(p + 1, p + n)``, a destroy through an offset iterator -- is
-  not judged: an element never constructed, or destroyed twice, is destroyed
-  without a diagnostic (P4222R2 §5.4's element form).  It destroys no
-  storage; it ends the element entities it names at a constant index or
-  covers with constant bounds (any at a variable index, and every one from
-  its first for a range destroy of other bounds, possibly) and the whole
-  range of what it refers to (``RangeBreak``), so those elements are read by
-  form again.
+- Destroys at positions the analysis does not resolve are not judged against
+  each other, nor is a later known position against them -- the orders
+  P4222R2 §4.6's example does not show: two destroys at a variable index, the
+  same one included (``std::destroy_at(p + i)`` twice), and a destroy at a
+  constant index after one at a variable index (``std::destroy_at(&a[1])``
+  after ``std::destroy_at(&a[i])``).  After one, a write anywhere in the
+  storage leaves a later whole destroy unjudged for the element it may have
+  ended, and a destroy at an unresolved position is ``destroy_uninit`` only
+  where nothing it may reach was ever constructed.  An element of a marked
+  pointer member's referent the entry assertion alone calls uninitialized is
+  no ``destroy_uninit`` (below).
 - A placement ``new`` through a pointer of unknown provenance (``new (p) T``
   for an unmarked ``p``, ``new (&*it) T``, ``new (up.get()) T``), into raw
   storage that is not flow-tracked (``SemaProfiles::isRawStorageType``), or
@@ -2300,11 +2342,12 @@ Missed Diagnostics
   flow-tracked: through a global or another object's marked pointer member,
   ``delete p`` of never-constructed storage is not ``destroy_uninit``, while
   ``p->~T()`` is.
-- A destroy of a marked pointer member's referent that only the entry
-  assertion calls uninitialized is accepted (the destructor's
-  ``std::destroy(elem, elem + n)``), so a member function that destroys a
-  referent nothing constructed is not ``destroy_uninit``; a second destroy in
-  the same body is ``double_destroy``.
+- A destroy of a marked pointer member's referent, or of an element of it,
+  that only the entry assertion calls uninitialized is accepted (the
+  destructor's ``std::destroy(elem, elem + n)``, ``std::destroy_at(elem + n)``
+  in a ``pop_back``), so a member function that destroys a referent nothing
+  constructed is not ``destroy_uninit``; a second destroy in the same body is
+  ``double_destroy``.
 - The member-wise copies of a defaulted copy or move function and the member
   calls inside a defaulted comparison are not judged; only the binding of the
   source object at the defaulted function's use is.
