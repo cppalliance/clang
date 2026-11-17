@@ -1194,12 +1194,19 @@ element, on the edge from the loop's condition block to its exit
 (``appendLoopCredits``), which no path leaving the loop by a jump or an
 exception takes.  For a range-for (``SemaProfiles::initializingRangeFor``) it
 is the credit of its range as a known callee's range parameter is credited,
-designated by the element type and a construction when the body's first
-statement constructs, given only where each leaf of the range names tracked
-storage whole; the range's ``__range`` binding and an unmarked loop
-variable's then add no site, their tracked leaves consumed
-(``AddBinding``'s ``Consume``).  For a counted loop over a pointer parameter
-the body must initialize (``SemaProfiles::initializingCountedLoop``: an index
+designated by the element type's base element (a row of a two-dimensional
+array does not cover the array, ``designationCovers``) and a construction when
+the body's first statement constructs, given only where each leaf of the range
+names tracked storage whole; the range's ``__range`` binding and an unmarked
+loop variable's then add no site, their tracked leaves consumed
+(``AddBinding``'s ``Consume``).  A range-for whose first statement is a
+recognized range-for over its own loop variable is credited the same way: the
+inner loop initializes each element whole, provided it completes -- no
+``break`` of its own and no ``goto`` -- since the outer loop goes on to the
+next element either way; the inner loop's own credit, of storage named
+through the unmarked outer variable, resolves to nothing tracked.  For a
+counted loop over a pointer parameter the body must initialize
+(``SemaProfiles::initializingCountedLoop``: an index
 or iterator loop whose body begins by initializing element ``i`` or ``*p``,
 with a body that only loads the index, the parameter, and the bound's
 variables and names the parameter only in that designation, in a function
@@ -1939,14 +1946,15 @@ Deliberate Strictnesses
   its form alone at every read, write, and destroy: a ``construct_at`` into
   it legalizes no later access.
 - A range-for over an ``[[uninit]]`` array or ``std::array`` that is not
-  recognized as initializing it -- its body does not begin with a store to or
-  an initializing call on its element (``if (c) continue;`` first,
-  ``x = x + 1``), it names the range, it copies the element or binds a const
-  reference, or it constructs through an unmarked loop variable -- binds the
-  range to its implicit ``__range`` reference, an unmarked binding, so before
-  the array is filled the loop is rejected there whatever its body does.  A
-  fill of the whole array before the loop, or a body that begins by storing
-  the element, is the remedy.
+  recognized as initializing it -- its body does not begin with a store to, an
+  initializing call on, or a completing range-for over its element
+  (``if (c) continue;`` first, ``x = x + 1``, an inner loop that may
+  ``break``, a nest of more than four loops), it names the range, it copies
+  the element or binds a const reference, or it constructs through an
+  unmarked loop variable -- binds the range to its implicit ``__range``
+  reference, an unmarked binding, so before the array is filled the loop is
+  rejected there whatever its body does.  A fill of the whole array before the
+  loop, or a body that begins by storing the element, is the remedy.
 - In a constructor, a binding of, or a destroy through, a member reached by a
   pointer-to-data-member step on the current object (``&(this->*pm).d``) is
   judged by its form, so it is rejected even after the member is constructed,

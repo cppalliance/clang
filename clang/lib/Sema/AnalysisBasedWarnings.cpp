@@ -6581,7 +6581,10 @@ static void appendLoopCredits(Sema &S, const Decl *D, const CFG &cfg,
       continue;
     const Expr *RangeInit = Loop->getRangeInit();
     QualType RangeT = Range->getType();
-    QualType Elem = LI->LoopVar->getType().getNonReferenceType();
+    // A range of arrays is designated by their base element, which covers the
+    // range whole as its rows do not (designationCovers).
+    QualType Elem = SemaProfiles::designationBaseElement(
+        LI->LoopVar->getType().getNonReferenceType());
     bool AsRange = SemaProfiles::isHandleType(RangeT.getNonReferenceType());
     SmallVector<DefAssignEvent, 1> Credit;
     ArgumentEffects Args(S, D, Storage, RangeInit, Credit, UnresolvedLeaves);

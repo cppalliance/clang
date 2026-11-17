@@ -3269,6 +3269,21 @@ static const Stmt *firstLoopStatement(const Stmt *Body) {
   return E ? E : Body;
 }
 
+/// True if the loop body \p S can leave its loop other than through the loop's
+/// condition: it holds a goto, or a break outside a nested loop or switch
+/// statement (\p Nested).
+static bool breaksOrJumps(const Stmt *S, bool Nested = false) {
+  if (!S)
+    return false;
+  if (isa<GotoStmt, IndirectGotoStmt>(S) || (isa<BreakStmt>(S) && !Nested))
+    return true;
+  bool Inner =
+      Nested || isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt, SwitchStmt>(S);
+  return llvm::any_of(S->children(), [&](const Stmt *Child) {
+    return breaksOrJumps(Child, Inner);
+  });
+}
+
 /// True if \p S holds a statement expression or an expression \p Pred
 /// accepts, outside the unevaluated operand of \c sizeof or \c alignof.
 static bool holdsStmtExprOr(const Stmt *S,
@@ -3380,19 +3395,41 @@ SemaProfiles::initializingRangeFor(const CXXForRangeStmt *S) {
     const auto *DRE = dyn_cast<DeclRefExpr>(E);
     return DRE && DRE->getDecl() == X;
   };
-  std::optional<bool> Constructs = elementInitialization(
-      firstLoopStatement(S->getBody()),
-      [&](const Expr *E, bool AsPointerValue) {
-        if (AsPointerValue) {
-          E = addressOfOperand(E);
-          if (!E)
-            return false;
-        }
-        return NamesX(E->IgnoreParens());
-      },
-      [&](const Expr *E) { return !holdsStmtExprOr(E, NamesX); });
-  // A construction needs a marked variable.
-  if (!Constructs || (*Constructs && !X->hasAttr<RefToUninitAttr>()))
+  const Stmt *S0 = firstLoopStatement(S->getBody());
+  std::optional<bool> Constructs;
+  if (const auto *Inner = dyn_cast_or_null<CXXForRangeStmt>(S0)) {
+    // A range-for over the variable itself that completes, in a nest of at
+    // most 4 loops, initializes the element.
+    unsigned Depth = 1;
+    for (const auto *L = Inner; L; L = dyn_cast_or_null<CXXForRangeStmt>(
+                                       firstLoopStatement(L->getBody())))
+      if (++Depth > 4)
+        return std::nullopt;
+    const Expr *InnerRange = Inner->getRangeInit();
+    if (!InnerRange || !NamesX(InnerRange->IgnoreParenImpCasts()) ||
+        breaksOrJumps(Inner->getBody()))
+      return std::nullopt;
+    std::optional<LoopInitialization> InnerLI = initializingRangeFor(Inner);
+    if (!InnerLI)
+      return std::nullopt;
+    Constructs = InnerLI->Constructs;
+  } else {
+    Constructs = elementInitialization(
+        S0,
+        [&](const Expr *E, bool AsPointerValue) {
+          if (AsPointerValue) {
+            E = addressOfOperand(E);
+            if (!E)
+              return false;
+          }
+          return NamesX(E->IgnoreParens());
+        },
+        [&](const Expr *E) { return !holdsStmtExprOr(E, NamesX); });
+    // A construction needs a marked variable.
+    if (Constructs && *Constructs && !X->hasAttr<RefToUninitAttr>())
+      return std::nullopt;
+  }
+  if (!Constructs)
     return std::nullopt;
   // The body names none of the range's variables of non-arithmetic type,
   // which could reach its storage.

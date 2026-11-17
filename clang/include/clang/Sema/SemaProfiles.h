@@ -539,12 +539,14 @@ public:
   };
   /// The range-for statement \p S as a loop initializing its range: a
   /// reference loop variable binding \c *__begin directly, to a non-const
-  /// element, whose body begins with a built-in scalar store to the variable
-  /// or a call that initializes the parameter receiving \c &x,
+  /// element, whose body begins with a built-in scalar store to the variable,
+  /// a call that initializes the parameter receiving \c &x,
   /// \c std::addressof(x), or \c x -- a construction only through a marked
   /// variable --, the store's value and the call's other arguments naming
-  /// neither the variable nor holding a statement expression, and whose body
-  /// names no variable of non-arithmetic type (nor \c this) the range
+  /// neither the variable nor holding a statement expression, or a range-for
+  /// over the variable itself that this function recognizes and that holds
+  /// no goto and no break of its own, in a nest of at most 4 loops; and whose
+  /// body names no variable of non-arithmetic type (nor \c this) the range
   /// initializer names. None otherwise.
   static std::optional<LoopInitialization>
   initializingRangeFor(const CXXForRangeStmt *S);

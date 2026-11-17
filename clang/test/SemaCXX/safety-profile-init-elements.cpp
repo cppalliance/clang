@@ -547,6 +547,7 @@ int fill_destroy_read_same(std::span<D> s [[ref_to_uninit]]) {
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
 [[profiles::enforce(std::init)]];
 
+#include <array>
 #include <memory>
 
 #ifdef LEADING_ERROR
@@ -574,6 +575,80 @@ int sparse() {
   int m [[uninit]] [64][64];
   std::construct_at(&m[10][20], 5);
   return m[10][20];
+}
+
+// R3:198-203: a range-for whose body is a range-for storing each element of its
+// row initializes the array
+int nested_range_for() {
+  int m [[uninit]] [3][4];
+  for (auto &row : m)
+    for (int &x : row)
+      x = 0;
+  return m[2][3];
+}
+
+// R3:198-203: the same over a std::array of std::array, and a nest of three
+int nested_std_array() {
+  std::array<std::array<int, 2>, 2> m [[uninit]];
+  for (auto &row : m)
+    for (int &x : row)
+      x = 1;
+  return m[1][1];
+}
+int nested_three() {
+  int m [[uninit]] [2][3][4];
+  for (auto &plane : m)
+    for (auto &row : plane)
+      for (int &x : row)
+        x = 0;
+  return m[1][2][3];
+}
+
+// R3:198: a range-for whose body initializes each row whole
+int row_memset() {
+  int m [[uninit]] [3][4];
+  for (auto &row : m)
+    __builtin_memset(&row, 0, sizeof row);
+  return m[2][3];
+}
+
+// R3:203: an inner loop that may break does not really complete, so the outer
+// loop initializes nothing
+int nested_inner_break(bool c) {
+  int m [[uninit]] [3][4];
+  for (auto &row : m) // expected-error {{reference to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+    for (int &x : row) {
+      x = 0;
+      if (c)
+        break;
+    }
+  return m[2][3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:203: a break of a switch statement in the inner loop leaves the switch
+int nested_inner_switch(int k) {
+  int m [[uninit]] [3][4];
+  for (auto &row : m)
+    for (int &x : row) {
+      x = 0;
+      switch (k) {
+      case 1:
+        break;
+      }
+    }
+  return m[2][3];
+}
+
+// R3:198-203: a nest of more than four loops is not recognized
+int nested_five() {
+  int m [[uninit]] [2][2][2][2][2];
+  for (auto &a : m) // expected-error {{reference to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+    for (auto &b : a)
+      for (auto &c : b)
+        for (auto &d : c)
+          for (int &x : d)
+            x = 0;
+  return m[1][1][1][1][1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
 }
 
 //--- ranges.cpp

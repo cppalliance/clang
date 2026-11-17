@@ -1150,11 +1150,14 @@ A range-for loop whose body begins by initializing its element initializes its
 range when the loop completes (§6.1): the loop variable is a reference to a
 non-const element bound directly (``T &``, ``auto &``, ``auto &&``), and the
 body's first statement is a built-in store of scalar type to it
-(``for (int &x : a) x = 0;``) or a call that initializes the storage it refers
+(``for (int &x : a) x = 0;``), a call that initializes the storage it refers
 to -- passed as ``&x``, ``std::addressof(x)``, or ``x`` to a parameter the
 callee initializes, a construction (``std::construct_at(&x, v)``) only through
 a marked loop variable -- whose stored value or other arguments do not name the
-variable; and the body names no variable of the range expression but an
+variable, or a range-for over the variable itself that initializes its range
+this way and holds no ``break`` of its own and no ``goto``
+(``for (auto &row : m) for (int &x : row) x = 0;``, in a nest of at most four
+loops); and the body names no variable of the range expression but an
 arithmetic one.  The range -- an ``[[uninit]]`` array, a ``std::array``, or
 what a marked reference or handle refers to -- is then initialized where the
 loop exits normally, constructed by a construction and assigned by a store,
