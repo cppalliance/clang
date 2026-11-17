@@ -321,6 +321,20 @@ public:
     /// Derive call, a std::array's begin past its start, or an element call
     /// or offset handle (\c a[0], \c *a, and \c std::data(a) are at zero).
     bool OffsetElement = false;
+    /// The position of the element that the element steps directly on the
+    /// object the first \c ElementFreePrefix steps of \c Members designate
+    /// name, linear in units of their base element type \c ElementBase
+    /// (\c m[1][2] of \c int \c m[3][4] is 6): set when every such step
+    /// folds to a constant, none converts to another element type, and the
+    /// sum lies in [0, 2^16).
+    std::optional<uint64_t> ElementIndex;
+    /// The base elements that element designates (the row \c m[1] spans 4).
+    uint64_t ElementSpan = 1;
+    /// The base element type \c ElementIndex counts in (designationExtent).
+    QualType ElementBase;
+    /// Element steps directly on the object below them occur, and their
+    /// position is not a constant \c ElementIndex.
+    bool VariableIndex = false;
     /// The derived-to-base path the leaf's own casts take from the object
     /// the last step of \c Members designates (from the bottom object when
     /// \c Members is empty).
@@ -463,8 +477,12 @@ public:
   static bool isStdArrayAddressMember(const CXXMethodDecl *MD);
   /// For such a call \p E, the object -- or for an arrow call, the pointer
   /// to it -- and whether the result is past its start (end, cend, and the
-  /// reverse members); null otherwise.
-  static const Expr *stdArrayAddressObject(const Expr *E, bool &PastStart);
+  /// reverse members); null otherwise. \p Index, if non-null, receives the
+  /// index the result points at: 0 for begin, cbegin, and data, the size for
+  /// end and cend, and none for the reverse members.
+  static const Expr *
+  stdArrayAddressObject(const Expr *E, bool &PastStart,
+                        std::optional<uint64_t> *Index = nullptr);
   /// True if \p MD is a member of a std::array specialization that reads no
   /// element -- size, max_size, or empty: a call to one on uninitialized
   /// storage is no object-argument violation.
@@ -657,6 +675,18 @@ public:
   /// True if a range of type \p T holds its elements as its own subobjects:
   /// an array or a std::array.
   static bool holdsOwnElements(QualType T);
+  /// The number of elements of \p T as a constant array or a std::array, and
+  /// in \p Elem their type; std::nullopt when \p T is neither.
+  static std::optional<uint64_t> elementCount(const ASTContext &Ctx, QualType T,
+                                              QualType &Elem);
+  /// The number of elements of \p T as a constant array or a std::array,
+  /// nested ones multiplied out, or std::nullopt when \p T is neither or a
+  /// bound is unknown.
+  static std::optional<uint64_t> designationExtent(const ASTContext &Ctx,
+                                                   QualType T);
+  /// The base element type of \p T, canonical and unqualified: \p T with
+  /// every array and std::array layer removed.
+  static QualType designationBaseElement(QualType T);
   /// isFlowTrackedLeaf for the glvalue leaf \p Leaf of a range, which names
   /// the range's elements (HandleLeaf::Mode::Range: a range a known callee's
   /// role parameter takes by reference, a range a handle is built over, a

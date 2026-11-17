@@ -3141,8 +3141,9 @@ bool SemaProfiles::isStdArrayAddressMember(const CXXMethodDecl *MD) {
                             MD->getName());
 }
 
-const Expr *SemaProfiles::stdArrayAddressObject(const Expr *E,
-                                                bool &PastStart) {
+const Expr *
+SemaProfiles::stdArrayAddressObject(const Expr *E, bool &PastStart,
+                                    std::optional<uint64_t> *Index) {
   const auto *CE = dyn_cast<CallExpr>(E);
   const auto *MD =
       CE ? dyn_cast_or_null<CXXMethodDecl>(CE->getDirectCallee()) : nullptr;
@@ -3150,6 +3151,16 @@ const Expr *SemaProfiles::stdArrayAddressObject(const Expr *E,
     return nullptr;
   PastStart = !llvm::is_contained(
       ArrayRef<StringRef>{"begin", "cbegin", "data"}, MD->getName());
+  if (Index) {
+    QualType Elem;
+    *Index = std::nullopt;
+    if (!PastStart)
+      *Index = 0;
+    else if (MD->getName() == "end" || MD->getName() == "cend")
+      *Index = elementCount(
+          MD->getASTContext(),
+          MD->getASTContext().getCanonicalTagType(MD->getParent()), Elem);
+  }
   if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(CE))
     return MCE->getImplicitObjectArgument();
   return memberCallObject(CE, MD);
@@ -4794,6 +4805,48 @@ const Expr *SemaProfiles::peelBaseCasts(const Expr *E, BasePath &Path,
   return E;
 }
 
+/// The integer constant \p E folds to, if it fits in 32 bits.
+static std::optional<int64_t> foldedIndex(const ASTContext &Ctx,
+                                          const Expr *E) {
+  if (E->isValueDependent() || E->isTypeDependent())
+    return std::nullopt;
+  std::optional<llvm::APSInt> V = E->getIntegerConstantExpr(Ctx);
+  if (!V || V->getSignificantBits() > 32)
+    return std::nullopt;
+  return V->getExtValue();
+}
+
+/// The constant offset of the handle \p Obj from the start of what its chain
+/// refers to (SemaProfiles::handleChainBase): the integer constants an
+/// iterator's operator+ adds to a handle positioned at that start; none for
+/// any other handle past its start.
+static std::optional<int64_t>
+constantHandleOffset(const Expr *Obj, ArrayRef<const Expr *> Arms) {
+  int64_t Sum = 0;
+  while (const auto *OCE =
+             dyn_cast<CXXOperatorCallExpr>(peelHandleSource(Obj))) {
+    if (OCE->getOperator() != OO_Plus || OCE->getNumArgs() != 2 ||
+        !OCE->getCalleeDecl())
+      break;
+    const Expr *H = OCE->getArg(0), *K = OCE->getArg(1);
+    if (!SemaProfiles::isHandleType(H->getType()))
+      std::swap(H, K);
+    if (!SemaProfiles::isHandleType(H->getType()))
+      return std::nullopt;
+    std::optional<int64_t> V =
+        foldedIndex(OCE->getCalleeDecl()->getASTContext(), K);
+    if (!V)
+      return std::nullopt;
+    Sum += *V;
+    Obj = H;
+  }
+  bool Partial = false, PastStart = false;
+  if (!SemaProfiles::handleChainBase(Obj, Arms, Partial, &PastStart) ||
+      PastStart)
+    return std::nullopt;
+  return Sum;
+}
+
 std::optional<SemaProfiles::FlowLeafShape>
 SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
                             bool Pointee) {
@@ -4807,14 +4860,52 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
   auto Bases = [&]() -> BasePath & {
     return LeafFirst.empty() ? S.LeafBases : LeafFirst.back().Bases;
   };
+  // The latest run of element steps with no named step between them, leaf
+  // first -- at the walk's end, the steps directly on the object below them
+  // (FlowLeafShape::ElementIndex): each step's index expression (null for a
+  // fixed one), the type of the element it steps over, and whether it
+  // subtracts. RunNamed and RunBases are the named steps and the casts below
+  // them when the run began; Unfolded marks a step with no constant index.
+  struct IndexStep {
+    const Expr *Index;
+    int64_t Fixed;
+    QualType Elem;
+    bool Negate;
+  };
+  SmallVector<IndexStep, 2> Run;
+  unsigned RunNamed = 0;
+  size_t RunBases = 0;
+  bool Unfolded = false;
+  auto ElementStep = [&](const Expr *Index, int64_t Fixed, QualType Elem,
+                         bool Negate = false) {
+    if (Run.empty() || RunNamed != LeafFirst.size()) {
+      Run.clear();
+      RunNamed = LeafFirst.size();
+      RunBases = Bases().size();
+      Unfolded = false;
+    }
+    Unfolded |= Elem.isNull();
+    Run.push_back({Index, Fixed, Elem, Negate});
+  };
+  // An element step with no constant position.
+  auto UnfoldedStep = [&] { ElementStep(nullptr, 0, QualType()); };
+  // The type a call designates: its pointer result's pointee, or the
+  // object its glvalue result names.
+  auto DesignatedType = [](const Expr *Call) {
+    QualType T = Call->getType();
+    return T->isPointerType() ? T->getPointeeType() : T;
+  };
   const Expr *Cur = Pointee ? E : peelBaseCasts(E, Bases(), Arms);
   // Step through a member call deriving a pointer or reference from a
   // handle (isHandleDerefCall) to the variable its chain bottoms out at
   // (handleChainBase): a handle reaches its referent, a pointer -- a
   // std-table handle built over it -- its referent as *p does, and storage
-  // is reached at an element; an element call or a handle past its
-  // referent's start names an element, and a prefix (first(n)) the referent.
-  auto StepThroughHandleObject = [&](const Expr *Obj, bool Element) {
+  // is reached at an element; an element call (\p Call) or a handle past its
+  // referent's start names an element of type \p Elem -- at the handle's
+  // constant offset (constantHandleOffset) plus the call's constant index --
+  // and a prefix (first(n)) the referent.
+  auto StepThroughHandleObject = [&](const Expr *Obj, bool Element,
+                                     const Expr *Call, QualType Elem) {
     bool Partial = false, PastStart = false;
     const DeclRefExpr *Base = handleChainBase(Obj, Arms, Partial, &PastStart);
     if (!Base)
@@ -4827,6 +4918,28 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
       S.Subscript = true;
       S.OffsetElement |= Element || PastStart;
       NamedBelowElement = LeafFirst.size();
+      std::optional<int64_t> Offset =
+          PastStart ? constantHandleOffset(Obj, Arms) : 0;
+      const Expr *Index = nullptr;
+      if (Element) {
+        const auto *CE = cast<CallExpr>(Call);
+        const auto *MD = cast<CXXMethodDecl>(CE->getDirectCallee());
+        SmallVector<const Expr *, 1> Explicit;
+        for (const Expr *Arg : CE->arguments())
+          if (Arg != Obj && !isa<CXXDefaultArgExpr>(Arg))
+            Explicit.push_back(Arg);
+        bool Indexed = MD->getOverloadedOperator() == OO_Subscript ||
+                       (MD->getIdentifier() && MD->getName() == "at");
+        if (Indexed && Explicit.size() == 1)
+          Index = Explicit.front();
+        else if (!MD->getIdentifier() || MD->getName() != "front" ||
+                 !Explicit.empty())
+          Offset = std::nullopt;
+      }
+      if (Offset)
+        ElementStep(Index, *Offset, Elem);
+      else
+        UnfoldedStep();
     }
     Cur = Base;
     return true;
@@ -4835,18 +4948,23 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
     const Expr *Obj;
     bool Element;
     return isHandleDerefCall(Call, Obj, Element) &&
-           StepThroughHandleObject(Obj, Element);
+           StepThroughHandleObject(Obj, Element, Call, DesignatedType(Call));
   };
   // Step through a std::array's begin or data on an object to the array,
   // at an element, as through a decayed array.
   auto StepThroughArray = [&](const Expr *Call) {
     bool PastStart;
-    const Expr *Arr = stdArrayAddressObject(Call, PastStart);
+    std::optional<uint64_t> Index;
+    const Expr *Arr = stdArrayAddressObject(Call, PastStart, &Index);
     if (!Arr || Arr->getType()->isPointerType())
       return false;
     S.Subscript = true;
     S.OffsetElement |= PastStart;
     NamedBelowElement = LeafFirst.size();
+    if (Index)
+      ElementStep(nullptr, *Index, DesignatedType(Call));
+    else
+      UnfoldedStep();
     Cur = peelBaseCasts(Arr, Bases(), Arms);
     return true;
   };
@@ -4860,16 +4978,21 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
   // storage through the pointer, which ends the chain.
   auto StepPointerValue = [&]() {
     while (true) {
-      if (Cur->getType()->isArrayType()) {
+      if (const ArrayType *AT = Cur->getType()->getAsArrayTypeUnsafe()) {
         S.Subscript = true;
         NamedBelowElement = LeafFirst.size();
+        ElementStep(nullptr, 0, AT->getElementType());
         return true;
       }
       if (const Expr *Ptr = pointerArithmeticBase(Cur)) {
-        if (!hasZeroLiteralOffset(cast<BinaryOperator>(Cur))) {
+        const auto *BO = cast<BinaryOperator>(Cur);
+        if (!hasZeroLiteralOffset(BO)) {
           S.Subscript = true;
           S.OffsetElement = true;
           NamedBelowElement = LeafFirst.size();
+          ElementStep(Ptr == BO->getLHS() ? BO->getRHS() : BO->getLHS(), 0,
+                      BO->getType()->getPointeeType(),
+                      BO->getOpcode() == BO_Sub);
         }
         Cur = peelBaseCasts(Ptr, Bases(), Arms);
         continue;
@@ -4881,10 +5004,20 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
       const Expr *Arg = CE ? derivedArgument(CE, Partial) : nullptr;
       if (!Arg)
         break;
+      QualType Elem = CE->getType()->getPointeeType();
       if (Partial) {
         S.Subscript = true;
         S.OffsetElement = true;
         NamedBelowElement = LeafFirst.size();
+        // std::next(P) advances P by one, std::next(P, K) by K; any other
+        // offsetting Derive call is at no constant position.
+        if (findKnownCallee(CE->getDirectCallee())->Name != "next" ||
+            CE->getNumArgs() != 2)
+          UnfoldedStep();
+        else if (isa<CXXDefaultArgExpr>(CE->getArg(1)))
+          ElementStep(nullptr, 1, Elem);
+        else
+          ElementStep(CE->getArg(1), 0, Elem);
       }
       QualType AT = Arg->getType();
       if (AT->isPointerType()) {
@@ -4894,12 +5027,16 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
       if (AT->isArrayType() || isStdArrayType(AT)) {
         S.Subscript = true;
         NamedBelowElement = LeafFirst.size();
+        if (Partial)
+          UnfoldedStep();
+        else
+          ElementStep(nullptr, 0, Elem);
         Cur = peelBaseCasts(Arg, Bases(), Arms);
         return true;
       }
       S.ThroughPointer = true;
       if (isHandleType(AT))
-        StepThroughHandleObject(Arg, /*Element=*/false);
+        StepThroughHandleObject(Arg, /*Element=*/false, CE, Elem);
       return false;
     }
     S.ThroughPointer = true;
@@ -4950,6 +5087,7 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
           dyn_cast<IntegerLiteral>(ASE->getIdx()->IgnoreParenImpCasts());
       S.OffsetElement |= !Index || !Index->getValue().isZero();
       NamedBelowElement = LeafFirst.size();
+      ElementStep(ASE->getIdx(), 0, ASE->getType());
       Cur = peelBaseCasts(ASE->getBase(), Bases(), Arms);
       // p[i] indexes the pointer's value; arr[i] the array glvalue its
       // peeled decay leaves behind.
@@ -4969,6 +5107,52 @@ SemaProfiles::flowLeafShape(const Expr *E, ArrayRef<const Expr *> Arms,
     if (Cur->isGLValue())
       StepThroughHandle(Cur);
     break;
+  }
+  // The run of element steps directly on the object below them, folded in
+  // the context of a declaration the chain names; an index in other units
+  // than the run's base element type, or below a derived-to-base step, is
+  // no constant.
+  if (!Run.empty()) {
+    const Decl *D = nullptr;
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(Cur))
+      D = DRE->getDecl();
+    else if (const auto *ME = dyn_cast<MemberExpr>(Cur))
+      D = ME->getMemberDecl();
+    for (const MemberStep &M : LeafFirst)
+      if (!D && M.Field)
+        D = M.Field;
+    BasePath &RunCasts =
+        RunNamed == 0 ? S.LeafBases : LeafFirst[RunNamed - 1].Bases;
+    std::optional<int64_t> Sum = 0;
+    QualType Unit;
+    if (Unfolded || !D || RunCasts.size() != RunBases)
+      Sum = std::nullopt;
+    for (const IndexStep &Step : Run) {
+      if (!Sum)
+        break;
+      const ASTContext &Ctx = D->getASTContext();
+      QualType StepUnit = designationBaseElement(Step.Elem);
+      std::optional<int64_t> K =
+          Step.Index ? foldedIndex(Ctx, Step.Index) : Step.Fixed;
+      std::optional<uint64_t> Per =
+          holdsOwnElements(Step.Elem) ? designationExtent(Ctx, Step.Elem) : 1;
+      if ((!Unit.isNull() && Unit != StepUnit) || !K || !Per ||
+          *Per > (1u << 16)) {
+        Sum = std::nullopt;
+        break;
+      }
+      Unit = StepUnit;
+      *Sum += (Step.Negate ? -*K : *K) * int64_t(*Per);
+    }
+    if (Sum && *Sum >= 0 && *Sum < (1 << 16)) {
+      S.ElementIndex = *Sum;
+      S.ElementBase = Unit;
+      if (holdsOwnElements(Run.front().Elem))
+        S.ElementSpan =
+            designationExtent(D->getASTContext(), Run.front().Elem).value_or(1);
+    } else {
+      S.VariableIndex = true;
+    }
   }
   S.Members.assign(LeafFirst.rbegin(), LeafFirst.rend());
   S.ElementFreePrefix =
@@ -5749,6 +5933,60 @@ SemaProfiles::lifecycleLocal(const FlowLeafShape &Shape,
 bool SemaProfiles::holdsOwnElements(QualType T) {
   T = T.getNonReferenceType();
   return T->isArrayType() || isStdArrayType(T);
+}
+
+/// The element type of the std::array specialization \p T; null otherwise.
+static QualType stdArrayElementType(QualType T) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (!isStdArrayClass(CTSD) || CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return QualType();
+  return CTSD->getTemplateArgs()[0].getAsType();
+}
+
+std::optional<uint64_t> SemaProfiles::elementCount(const ASTContext &Ctx,
+                                                   QualType T, QualType &Elem) {
+  if (const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(T)) {
+    Elem = CAT->getElementType();
+    return CAT->getZExtSize();
+  }
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (!CTSD || !CTSD->getIdentifier() || CTSD->getName() != "array" ||
+      !CTSD->isInStdNamespace() || CTSD->getTemplateArgs().size() != 2 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type ||
+      CTSD->getTemplateArgs()[1].getKind() != TemplateArgument::Integral)
+    return std::nullopt;
+  Elem = CTSD->getTemplateArgs()[0].getAsType();
+  return CTSD->getTemplateArgs()[1].getAsIntegral().getZExtValue();
+}
+
+std::optional<uint64_t> SemaProfiles::designationExtent(const ASTContext &Ctx,
+                                                        QualType T) {
+  std::optional<uint64_t> N;
+  while (true) {
+    QualType Elem;
+    std::optional<uint64_t> Count = elementCount(Ctx, T, Elem);
+    if (!Count)
+      return T->isArrayType() ? std::nullopt : N;
+    N = N.value_or(1) * *Count;
+    T = Elem;
+  }
+}
+
+QualType SemaProfiles::designationBaseElement(QualType T) {
+  while (true) {
+    T = T.getCanonicalType().getUnqualifiedType();
+    if (const ArrayType *AT = T->getAsArrayTypeUnsafe()) {
+      T = AT->getElementType();
+      continue;
+    }
+    QualType Elem = stdArrayElementType(T);
+    if (Elem.isNull())
+      return T;
+    T = Elem;
+  }
 }
 
 bool SemaProfiles::isFlowTrackedRangeLeaf(const ShapeLeaf &Leaf,

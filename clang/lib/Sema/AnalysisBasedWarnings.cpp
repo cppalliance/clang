@@ -2018,41 +2018,6 @@ static QualType designationKey(const ASTContext &Ctx, QualType T) {
   }
 }
 
-/// The number of elements of \p T as a constant array or a std::array, and
-/// in \p Elem their type; std::nullopt when \p T is neither.
-static std::optional<uint64_t> elementCount(const ASTContext &Ctx, QualType T,
-                                            QualType &Elem) {
-  if (const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(T)) {
-    Elem = CAT->getElementType();
-    return CAT->getZExtSize();
-  }
-  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-      T->getAsCXXRecordDecl());
-  if (!CTSD || !CTSD->getIdentifier() || CTSD->getName() != "array" ||
-      !CTSD->isInStdNamespace() || CTSD->getTemplateArgs().size() != 2 ||
-      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type ||
-      CTSD->getTemplateArgs()[1].getKind() != TemplateArgument::Integral)
-    return std::nullopt;
-  Elem = CTSD->getTemplateArgs()[0].getAsType();
-  return CTSD->getTemplateArgs()[1].getAsIntegral().getZExtValue();
-}
-
-/// The number of elements of \p T as a constant array or a std::array, nested
-/// ones multiplied out, or std::nullopt when \p T is neither or a bound is
-/// unknown.
-static std::optional<uint64_t> designationExtent(const ASTContext &Ctx,
-                                                 QualType T) {
-  std::optional<uint64_t> N;
-  while (true) {
-    QualType Elem;
-    std::optional<uint64_t> Count = elementCount(Ctx, T, Elem);
-    if (!Count)
-      return T->isArrayType() ? std::nullopt : N;
-    N = N.value_or(1) * *Count;
-    T = Elem;
-  }
-}
-
 /// True if a credit, store, or access through a glvalue of type
 /// \p Designated covers the whole of storage of type \p Entity: the types
 /// agree canonically and unqualified, same-size signed and unsigned integer
@@ -2067,28 +2032,18 @@ static std::optional<uint64_t> designationExtent(const ASTContext &Ctx,
 static bool designationCovers(const ASTContext &Ctx, QualType Designated,
                               QualType Entity, bool RawExempt) {
   // A std::array counts by its elements, as an array does (P4222R2 §5.5).
-  auto BaseElement = [&](QualType T) {
-    T = Ctx.getBaseElementType(T);
-    while (const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-               T->getAsCXXRecordDecl())) {
-      if (!CTSD->getIdentifier() || CTSD->getName() != "array" ||
-          !CTSD->isInStdNamespace() || CTSD->getTemplateArgs().size() == 0 ||
-          CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
-        break;
-      T = Ctx.getBaseElementType(CTSD->getTemplateArgs()[0].getAsType());
-    }
-    return T;
-  };
-  QualType D = BaseElement(Designated);
-  QualType E = BaseElement(Entity);
+  QualType D = SemaProfiles::designationBaseElement(Designated);
+  QualType E = SemaProfiles::designationBaseElement(Entity);
   if (E->isVoidType())
     return true;
   if (RawExempt && (D->isVoidType() || D->isStdByteType() ||
                     Ctx.hasSameUnqualifiedType(D, Ctx.CharTy) ||
                     Ctx.hasSameUnqualifiedType(D, Ctx.UnsignedCharTy)))
     return true;
-  if (std::optional<uint64_t> DN = designationExtent(Ctx, Designated))
-    if (std::optional<uint64_t> EN = designationExtent(Ctx, Entity);
+  if (std::optional<uint64_t> DN =
+          SemaProfiles::designationExtent(Ctx, Designated))
+    if (std::optional<uint64_t> EN =
+            SemaProfiles::designationExtent(Ctx, Entity);
         EN && *DN < *EN)
       return false;
   return designationKey(Ctx, D) == designationKey(Ctx, E);
@@ -5094,8 +5049,8 @@ static bool coversWholeExtent(const ASTContext &Ctx, const Expr *CallLike,
   if (!Begin || Begin->AtEnd || Begin->Offset || Begin->Element)
     return false;
   QualType Elem;
-  std::optional<uint64_t> N =
-      elementCount(Ctx, Begin->Storage->getType().getNonReferenceType(), Elem);
+  std::optional<uint64_t> N = SemaProfiles::elementCount(
+      Ctx, Begin->Storage->getType().getNonReferenceType(), Elem);
   // A count equal to the element count, or the same storage's size().
   auto CountCovers = [&](const Expr *Count) {
     if (!Count)
@@ -5133,7 +5088,7 @@ static bool coversWholeExtent(const ASTContext &Ctx, const Expr *CallLike,
   if (Src == Args.end())
     return false;
   if (Src->second.first->getType()->isReferenceType()) {
-    std::optional<uint64_t> SN = elementCount(
+    std::optional<uint64_t> SN = SemaProfiles::elementCount(
         Ctx, Src->second.second->getType().getNonReferenceType(), Elem);
     return SN && *SN == *N;
   }
@@ -5146,7 +5101,7 @@ static bool coversWholeExtent(const ASTContext &Ctx, const Expr *CallLike,
       !namesSameStorage(First->Storage, Last->Storage))
     return false;
   if (Last->AtEnd) {
-    std::optional<uint64_t> SN = elementCount(
+    std::optional<uint64_t> SN = SemaProfiles::elementCount(
         Ctx, First->Storage->getType().getNonReferenceType(), Elem);
     return SN && *SN >= First->Offset && *SN - First->Offset == *N;
   }
