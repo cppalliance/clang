@@ -1785,7 +1785,17 @@ constant one): rejected where the storage or one of its elements has
 ``Must`` or ``Constructed`` -- a credit or a construction at a known position
 may have reached the element it names -- unless a range credit initialized
 the storage in part (``RangePart``), whose uninitialized rest it may append
-to (P4222R2 §1.1, §4.4).  Another variable index is no known position: it
+to (P4222R2 §1.1, §4.4).  Otherwise a construction at a variable index into
+an ``[[uninit]]`` array the body owns -- a local array or ``std::array``, or a
+member array in a constructor body -- not initialized on every path is
+random access to it (``err_init_element_random_access``, rule
+``uninit_write``; P4222R2 §1.2, §1.3, §9.2), as an element store at a
+variable index is: the paper bans random access to an uninitialized array
+and relegates selective initialization to suppressed code.  The referent the
+leaf resolves to there decides (``randomAccessArray``), so a marked pointer
+seated at the array is covered, while a marked parameter's referent, of
+unknown extent, and a lifecycle array are not.  Another variable index is no
+known position: it
 sets no element's bits, and the storage only ``PartConstructed`` -- for an
 array, or through a marked handle or reference, whose whole referent a
 later construction names -- which the judgment does not read.  A recognized
@@ -2077,6 +2087,15 @@ Deliberate Strictnesses
   filled the loop is rejected there whatever its body does.  A fill of the
   whole array before the loop, or a body that begins by storing the element,
   is the remedy.
+- A counted loop over an ``[[uninit]]`` array is never recognized, so its
+  constructions are random access (``err_init_element_random_access``):
+  ``for (int i = 0; i < 4; ++i) std::construct_at(&a[i], v);`` is rejected,
+  and so is a nest of such loops over a two-dimensional array.  Replacing an
+  element in place at a variable index
+  (``std::destroy_at(&a[i]); std::construct_at(&a[i], v);``) is rejected too,
+  as a construction that may name an element constructed before.  The
+  remedies are a range-for, a ``std::uninitialized_*`` call, or suppressing
+  ``uninit_write``.
 - In a template, a recognized range-for that constructs its element through
   an unmarked loop variable by a call that does not depend on a template
   parameter (``for (int &x : a) std::construct_at(&x, v);``) has that

@@ -4270,16 +4270,44 @@ static LeafState leafState(const BindingLeaf &L, const FlowState &St,
   return S;
 }
 
+/// The err_init_element_random_access select of the binding leaf \p L under
+/// \p St when it names, at an index the analysis does not resolve, an element
+/// of an [[uninit]] array the body owns -- a local array or std::array, or a
+/// member array in a constructor body, where its reads are tracked
+/// (TrackedEntity::TrackReads), also through a marked pointer seated at it --
+/// that is not initialized on every path; none otherwise, as for a lifecycle
+/// array or a marked parameter's referent (P4222R2 §1.2, §1.3, §9.2).
+static std::optional<unsigned>
+randomAccessArray(const BindingLeaf &L, const FlowState &St,
+                  const TrackedStorage &Storage) {
+  std::optional<unsigned> R =
+      L.VariableIndex && L.Entity && !St.has(*L.Entity, FlowState::Offset)
+          ? referent(*L.Entity, St, Storage)
+          : std::nullopt;
+  if (!R)
+    return std::nullopt;
+  const TrackedEntity &E = Storage.Entities[*R];
+  if (!isOwnedStorage(E) || E.Lifecycle ||
+      !SemaProfiles::holdsOwnElements(E.Type) || St.has(*R, FlowState::Must) ||
+      (E.K == TrackedEntity::Kind::CurrentObjectMember && !E.TrackReads))
+    return std::nullopt;
+  if (E.K == TrackedEntity::Kind::CurrentObjectMember)
+    return 1;
+  return E.Type->isArrayType() ? 0 : 2;
+}
+
 /// Judge a binding site against \p St with the funnel's verdict rule: a
 /// marked target rejects a source that is initialized (on every path) or
 /// Mixed, or that a construction may have constructed on some path
 /// (FlowState::Constructed, PartConstructed) unless the target only asserts
 /// the storage uninitialized (BindingSite::AssertUninit) -- neither where
 /// each leaf names whole storage a range credit initialized in part and the
-/// target does not construct it (FlowState::RangePart); an unmarked one a
-/// source that is uninitialized (on every path) or Mixed -- for a whole copy,
-/// a source left uninitialized on some path (BindingSite::EveryPath); an
-/// Unknown source fires in neither direction.
+/// target does not construct it (FlowState::RangePart) -- and otherwise a
+/// construction at an unresolved index into an [[uninit]] array the body owns
+/// (randomAccessArray); an unmarked one a source that is uninitialized (on
+/// every path) or Mixed -- for a whole copy, a source left uninitialized on
+/// some path (BindingSite::EveryPath); an Unknown source fires in neither
+/// direction.
 static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
                              const TrackedStorage &Storage,
                              SmallVectorImpl<PendingViolation> &Out) {
@@ -4406,7 +4434,18 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
                          Shape};
       V.HandleType = Site.HandleType;
       Out.push_back(V);
+      return;
     }
+    // A construction at an unresolved index into an [[uninit]] array the
+    // body owns is random access to it (randomAccessArray).
+    if (Site.Constructs && !Site.AssertUninit)
+      for (const BindingLeaf &L : Site.Leaves)
+        if (std::optional<unsigned> Select =
+                randomAccessArray(L, St, Storage)) {
+          Out.push_back(
+              {diag::err_init_element_random_access, Site.Loc, *Select});
+          break;
+        }
     return;
   }
   if (Acc != LeafState::Uninitialized && Acc != LeafState::Mixed)

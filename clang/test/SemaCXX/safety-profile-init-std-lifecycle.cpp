@@ -959,21 +959,24 @@ void scope_exit_after_one_path_destroy(bool c) {
     std::destroy_at(&w);
 } // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor under profile 'std::init'}}
 
-// The scope-exit destructor of an array constructed element by element is accepted
+// A loop constructing an array element by element at a variable index is
+// random access to it (a range-for is the remedy); its scope-exit destructor
+// is accepted
 void scope_exit_array_elements() {
   [[uninit]] ScopedDtor arr[2];
   for (int i = 0; i != 2; ++i)
-    std::construct_at(&arr[i]);
+    std::construct_at(&arr[i]); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow under profile 'std::init'; initialize the whole array with a range-for or a 'std::uninitialized_*' algorithm}}
 }
 
-// Element-wise construction after a whole destroy leaves the array destroyed,
-// so its scope-exit destructor destroys it again
+// Element-wise construction at a variable index after a whole destroy is
+// random access, and leaves the array destroyed, so its scope-exit destructor
+// destroys it again
 void scope_exit_array_elements_after_destroy() {
   [[uninit]] ScopedDtor arr[2]; // expected-note {{'arr' is destroyed at the end of its scope}}
   std::uninitialized_value_construct(arr, arr + 2);
   std::destroy(arr, arr + 2);
   for (int i = 0; i != 2; ++i)
-    std::construct_at(&arr[i]);
+    std::construct_at(&arr[i]); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow under profile 'std::init'; initialize the whole array with a range-for or a 'std::uninitialized_*' algorithm}}
 } // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor under profile 'std::init'}}
 
 // A whole-range construction after a whole destroy is accepted at scope exit
@@ -1312,11 +1315,12 @@ void destroy_construct_in_loop(int n) {
   }
 }
 
-// std::now_init after element-wise construction is accepted
+// Element-wise construction at a variable index is random access; a
+// std::now_init after it is accepted
 void now_init_after_elements() {
   [[uninit]] ScopedDtor arr[4];
   for (int i = 0; i != 4; ++i)
-    std::construct_at(arr + i);
+    std::construct_at(arr + i); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow under profile 'std::init'; initialize the whole array with a range-for or a 'std::uninitialized_*' algorithm}}
   ScopedDtor(*p)[4] = std::now_init(&arr);
   (void)p;
 }

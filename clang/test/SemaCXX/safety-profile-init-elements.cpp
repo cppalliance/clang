@@ -420,6 +420,50 @@ void ref_array_some(int (&r [[must_init]])[2]) { // expected-note {{declared her
   std::construct_at(&r[0], 1);
 } // expected-error {{storage referred to by parameter 'r' is not initialized on every path that returns}}
 
+// R3:249, R3:134: a construction at a variable index into an [[uninit]]
+// array is random access to it
+void var_ctor_fresh(int i) {
+  int a [[uninit]] [4];
+  std::construct_at(&a[i], 1); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
+}
+void class_var_ctor(int i) {
+  D a [[uninit]] [2];
+  std::construct_at(&a[i], D{1}); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
+}
+
+// R3:249: a constant index after it is not judged against it
+void var_ctor_then_k(int i) {
+  int a [[uninit]] [4];
+  std::construct_at(&a[i], 1); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
+  std::construct_at(&a[1], 2);
+}
+
+// R3:591: an element replaced in place at a variable index may be another
+// one the fill constructed
+void replace_var(int i) {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 4, 0);
+  std::destroy_at(&a[i]);
+  std::construct_at(&a[i], 1); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:409: a marked parameter given an element at a variable index is no
+// construction
+void take(int *p [[ref_to_uninit]]);
+void marked_param_elem(int i) {
+  int a [[uninit]] [4];
+  take(&a[2]);
+  take(&a[i]);
+}
+
+// R3:134: random access is relegated to suppressed code
+void var_ctor_suppressed(int i) {
+  int a [[uninit]] [4];
+  // no-profiles-warning@+1 {{'profiles::suppress' attribute ignored}}
+  [[profiles::suppress(std::init, rule: "uninit_write")]]
+  std::construct_at(&a[i], 1);
+}
+
 //--- members.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
 [[profiles::enforce(std::init)]];
@@ -492,6 +536,29 @@ struct Buffer {
     std::construct_at(elem + n, x); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
   }
 };
+
+// R3:249: a construction at a variable index into a member array in a
+// constructor body is random access to it
+struct M4 {
+  int buf [[uninit]] [4];
+  M4(int i) {
+    std::construct_at(&buf[i], 1); // expected-error {{constructing an element of an '[[uninit]]' array member at an index that is not a constant initializes no element the analysis can follow}}
+  }
+};
+template <class T, int N> struct IV {
+  T buf [[uninit]] [N];
+  int n = 0;
+  IV(int k, const T &v) : n(k) {
+    for (int i = 0; i < k; ++i)
+      std::construct_at(&buf[i], v); // expected-error {{constructing an element of an '[[uninit]]' array member at an index that is not a constant initializes no element the analysis can follow}}
+  }
+  // In another member function, the member array is not judged by it
+  void push_back(const T &x) {
+    std::construct_at(&buf[n], x);
+    ++n;
+  }
+};
+template struct IV<int, 4>; // expected-note {{in instantiation of member function 'IV<int, 4>::IV' requested here}}
 
 //--- pointers.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
@@ -956,11 +1023,11 @@ void overlap() {
   std::uninitialized_fill(a + 2, a + 4, 0); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
-// R3:591: a fill after a construction at a variable index may construct an
-// element twice
+// R3:249, R3:591: a construction at a variable index is random access, and a
+// fill after it may construct an element twice
 void after_variable_ctor(int i) {
   int a [[uninit]] [4];
-  std::construct_at(&a[i], 1);
+  std::construct_at(&a[i], 1); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
   std::uninitialized_fill(a, a + 2, 0); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
 }
 
@@ -1182,11 +1249,12 @@ int names_pointer_again(int *p [[ref_to_uninit]], int n) {
   return *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
 }
 
-// R3:205-213: a counted loop over an [[uninit]] array is not recognized
+// R3:205-213, R3:249: a counted loop over an [[uninit]] array is not
+// recognized, and its constructions are random access
 int array_loop() {
   int a [[uninit]] [4];
   for (int i = 0; i < 4; ++i)
-    std::construct_at(&a[i], i);
+    std::construct_at(&a[i], i); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
   return a[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
 }
 
@@ -1291,6 +1359,32 @@ void array_destroy_loop() {
   for (int i = 0; i < 3; ++i)
     std::destroy_at(&a[i]);
   std::uninitialized_fill(a, a + 3, D{2}); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:205, R3:249: aar7 written with std::construct_at: each construction is
+// random access
+int aar7_ctor() {
+  int a [[uninit]] [10];
+  for (int x = 0; x < 10; x += 2)
+    std::construct_at(&a[x], 2); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
+  for (int x = 1; x < 10; x += 2)
+    std::construct_at(&a[x], 1); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
+  return a[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:205, R3:249: a reverse loop or a nest of counted loops over an
+// [[uninit]] array constructs at a variable index
+void reverse_loop() {
+  D a [[uninit]] [4];
+  for (int i = 3; i >= 0; --i)
+    std::construct_at(&a[i], D{1}); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
+}
+int nested_counted() {
+  int m [[uninit]] [3][4];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 4; ++j)
+      std::construct_at(&m[i][j], 0); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
+  return m[1][1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
 }
 
 //--- destroys.cpp
@@ -1792,6 +1886,13 @@ struct Defaulted {
   Defaulted() {}
 };
 
+// R3:249: a construction at a variable index into an [[uninit]] std::array
+// is random access to it
+void var_ctor(int i) {
+  std::array<int, 4> a [[uninit]];
+  std::construct_at(a.data() + i, 1); // expected-error {{constructing an element of an '[[uninit]]' 'std::array' at an index that is not a constant initializes no element the analysis can follow}}
+}
+
 //--- seated.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
 [[profiles::enforce(std::init)]];
@@ -2109,4 +2210,29 @@ int range_for_span() {
   for (int &x [[ref_to_uninit]] : s)
     std::construct_at(&x, 1);
   return a[0];
+}
+
+// R3:249: a construction at a variable index through a pointer seated at an
+// [[uninit]] array, or through a pointer member a constructor seats at a
+// member array, is random access to the array
+void seated_var_ctor(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::construct_at(p + i, 1); // expected-error {{constructing an element of an '[[uninit]]' array at an index that is not a constant initializes no element the analysis can follow}}
+}
+struct SeatedVar {
+  int buf [[uninit]] [4];
+  int *elem [[ref_to_uninit]];
+  SeatedVar(int i) : elem(buf) {
+    std::construct_at(elem + i, 1); // expected-error {{constructing an element of an '[[uninit]]' array member at an index that is not a constant initializes no element the analysis can follow}}
+  }
+};
+
+// R3:782: a recognized counted loop through a pointer seated at an array
+// constructs from the pointer's start
+void seated_loop(int k) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  for (int i = 0; i < k; ++i)
+    std::construct_at(p + i, 1);
 }

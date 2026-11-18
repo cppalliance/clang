@@ -14529,6 +14529,13 @@ def err_init_uninit_subobject_write : ProfileRule<
   "'%0'; initialize the whole object%select{| ('construct_at()' for a class "
   "object)| ('construct_at()' for a class object)}2",
   ProfileStdInitUninitWrite>;
+def err_init_element_random_access : ProfileRule<
+  "constructing an element of %select{an '[[uninit]]' array|an '[[uninit]]' "
+  "array member|an '[[uninit]]' 'std::array'}1 at an index that is not a "
+  "constant initializes no element the analysis can follow under profile "
+  "'%0'; initialize the whole array with a range-for or a "
+  "'std::uninitialized_*' algorithm",
+  ProfileStdInitUninitWrite>;
 def err_init_uninit_ref_capture : ProfileRule<
   "capturing %1 by reference binds a reference to uninitialized memory "
   "under profile '%0'",

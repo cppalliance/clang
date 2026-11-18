@@ -430,7 +430,8 @@ Rule                        Diagnoses
 ``uninit_write``            A write to a proper subobject of uninitialized
                             storage -- an ``[[uninit]]`` object, or storage
                             reached through ``[[ref_to_uninit]]`` or a
-                            recognized allocator.
+                            recognized allocator -- or a construction at a
+                            variable index into an ``[[uninit]]`` array.
 ``ref_to_uninit``           A pointer or reference binding inconsistent with its
                             ``[[ref_to_uninit]]`` marking.
 ``double_destroy``          A ``[[now_uninit]]`` call or a destructor call on
@@ -757,6 +758,17 @@ pointee, the whole ``*p`` store.  For a marked local pointer or reference the
 store is accepted once its referent is initialized on every path reaching it
 (``construct_at(p, ...)`` or a ``[[must_init]]`` or ``[[now_init]]`` call
 first).
+
+Random access to an ``[[uninit]]`` array is banned (§1.2, §1.3, §9.2), so its
+construction twin is rejected under the same rule: a construction at an
+index that is not a constant (``std::construct_at(&a[i], v)``, a loop of
+them) into an ``[[uninit]]`` local array or ``std::array``, or into a
+member array in a constructor body -- also through a marked pointer bound to
+the array's start -- until the array is initialized on every path.  A
+construction at a constant index initializes that element (§4.6); a
+range-for or a ``std::uninitialized_*`` call initializes the array element
+by element.  A marked parameter's referent and an array with a lifetime of
+its own (below) are not covered.
 
 A compound assignment or increment/decrement of such a subobject also reads
 its old value, so the read diagnostic fires alongside this one.  Assigning a
