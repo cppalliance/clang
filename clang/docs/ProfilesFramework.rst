@@ -911,10 +911,18 @@ referent stays destroyed.  It asserts nothing of storage tracked only for
 its lifetime -- the current object, and a member, base, local, or by-value
 parameter with a lifetime of its own (below) -- so each later binding of
 it is judged by its own state: a second marked binding of a live local is
-rejected as the first is.  A source the analysis does not track (an
-allocation, pointer arithmetic, a subobject, a decayed array) gives it an
-anonymous referent; paths that bind it differently leave the referent
-unidentified: nothing is asserted and nothing fires through the pointer.  Each
+rejected as the first is.  A pointer or reference bound to the first element
+of a tracked array (``int *p [[ref_to_uninit]] = a;``, ``&a[0]``,
+``a.data()``, ``int &r [[ref_to_uninit]] = a[0];``) refers to the array and
+asserts nothing of it (§4.3): ``*p`` and ``std::construct_at(p, v)`` name
+``a[0]``, ``p + 2`` names ``a[2]``,
+``std::uninitialized_fill(p, p + 4, v)`` initializes all of ``int a[4]``,
+and a credit through it that covers less initializes the array in part.  A
+source the analysis does not track (an allocation, an element past an
+array's start, a subobject, a handle built from a pointer and a count, arms
+bound to different arrays) gives it an anonymous referent; paths that bind
+it differently leave the referent unidentified: nothing is asserted and
+nothing fires through the pointer.  Each
 execution of a tracked local's declaration -- a loop's next iteration, a
 backward ``goto`` -- begins a new, uninitialized object.  For tracked storage
 the binding is judged where it occurs, by the same local analysis that

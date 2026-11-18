@@ -40,6 +40,10 @@
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/lifecycle.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/lifecycle.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/lifecycle.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/seated.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/seated.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/seated.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/seated.cpp
 
 // std::init: an element of an array the body names at a constant index has
 // state of its own (ProfilesFramework.rst, "Reads of Uninitialized
@@ -92,6 +96,9 @@ public:
   constexpr reference operator[](difference_type n) const noexcept;
   constexpr __normal_iterator operator+(difference_type n) const noexcept;
 };
+template <class ItL, class ItR, class Container>
+constexpr bool operator==(const __normal_iterator<ItL, Container> &l,
+                          const __normal_iterator<ItR, Container> &r) noexcept;
 } // namespace __gnu_cxx
 
 //--- sys/algorithm
@@ -167,6 +174,9 @@ public:
   using reference = T &;
   using iterator = __gnu_cxx::__normal_iterator<pointer, __iter_tag>;
   constexpr span() noexcept;
+  template <class It> constexpr span(It first, size_type count) noexcept;
+  template <size_t ArrayExtent>
+  constexpr span(element_type (&arr)[ArrayExtent]) noexcept;
   constexpr span(const span &) noexcept = default;
   constexpr size_type size() const noexcept;
   constexpr reference front() const noexcept;
@@ -1023,14 +1033,13 @@ int uptr_fill_read() {
   return up[2];
 }
 
-// R3:482: a marked pointer bound to a decayed array has a referent of its
-// own: a fill through it initializes that referent's elements, not the
-// array's
+// R3:409, R3:482: a marked pointer bound to a decayed array refers to the
+// array, so a fill through it initializes the array's elements
 int ptr_to_owned_read() {
   int a [[uninit]] [4];
   int *p [[ref_to_uninit]] = a;
   std::uninitialized_fill(p, p + 4, 0);
-  return p[2] + a[2]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+  return p[2] + a[2];
 }
 
 //--- loops.cpp
@@ -1782,3 +1791,322 @@ struct Defaulted {
   int v = arr[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
   Defaulted() {}
 };
+
+//--- seated.cpp
+// no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
+[[profiles::enforce(std::init)]];
+
+#include <array>
+#include <iterator>
+#include <memory>
+#include <span>
+
+#ifdef LEADING_ERROR
+int leading_unrelated_error = undeclared_identifier;
+// expected-error@-1 {{use of undeclared identifier 'undeclared_identifier'}}
+// no-profiles-error@-2 {{use of undeclared identifier 'undeclared_identifier'}}
+#endif
+
+struct D {
+  int v;
+  ~D();
+};
+struct E {
+  int v = 0;
+  ~E();
+};
+void sink(const int *);
+
+// R3:409, R3:482: a pointer bound to a decayed array refers to the array; a
+// store through it initializes element 0 alone
+int store_through() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  *p = 5;
+  return a[0] + a[1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:581, R3:1093: an element constructed through the pointer is not
+// constructed again by its name
+void ctor_twice_named() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::construct_at(p, 1);
+  std::construct_at(&a[0], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:482: *p is a[0], constructed by its name
+int ctor_named_read_through() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::construct_at(&a[0], 1);
+  return *p;
+}
+
+// R3:409, R3:590: std::begin seats the pointer; a store through it
+// initializes element 0, not the array a variable index reads
+int begin_store_var(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = std::begin(a);
+  *p = 5;
+  return a[i]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:482: a construction through a pointer std::begin seats, then a read
+// through it
+int begin_ctor_read() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = std::begin(a);
+  std::construct_at(p, 1);
+  return *p;
+}
+
+// R3:587: &a[0] seats the pointer; a construction at a constant offset
+// through it initializes that element of the array
+int elem0_offset() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = &a[0];
+  std::construct_at(p + 2, 1);
+  return a[2];
+}
+
+// R3:409: a store p = a seats the pointer too
+int reseat_to_array(int *q [[ref_to_uninit]]) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = q;
+  p = a;
+  std::construct_at(p + 2, 1);
+  return a[2];
+}
+
+// R3:1094: an array of a class type constructed element by element through
+// the pointer is destroyed whole at its scope exit
+void class_all_through() {
+  D buf [[uninit]] [2];
+  D *p [[ref_to_uninit]] = buf;
+  std::construct_at(p, D{1});
+  std::construct_at(p + 1, D{1});
+}
+
+// R3:245, R3:85: an element never constructed through the pointer is
+// destroyed at the scope exit
+void class_start_through() {
+  D buf [[uninit]] [2]; // expected-note {{'buf' is destroyed at the end of its scope}}
+  D *p [[ref_to_uninit]] = buf;
+  std::construct_at(p, D{1});
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor}}
+
+// R3:572: an element destroyed through the pointer is constructed again by
+// its name
+void class_destroy_through() {
+  D buf [[uninit]] [2];
+  D *p [[ref_to_uninit]] = buf;
+  std::uninitialized_fill(p, p + 2, D{1});
+  std::destroy_at(p);
+  std::construct_at(&buf[0], D{2});
+}
+
+// R3:85, R3:1094: an element destroyed by its name is not destroyed again
+// through the pointer
+void class_destroy_twice() {
+  D buf [[uninit]] [2];
+  D *p [[ref_to_uninit]] = buf;
+  std::uninitialized_fill(buf, buf + 2, D{1});
+  std::destroy_at(&buf[0]);
+  std::destroy_at(p); // expected-error {{storage already destroyed is destroyed again by a '[[now_uninit]]' function}}
+  std::construct_at(&buf[0], D{2});
+}
+
+// R3:1094: an element destroyed through the pointer and not constructed
+// again is destroyed again at the scope exit
+void class_destroy_through_unrebuilt() {
+  D buf [[uninit]] [2]; // expected-note {{'buf' is destroyed at the end of its scope}}
+  D *p [[ref_to_uninit]] = buf;
+  std::uninitialized_fill(p, p + 2, D{1});
+  std::destroy_at(p);
+} // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor}}
+
+// R3:482, R3:581: a marked pointer member a constructor seats at a member
+// array refers to it
+struct Seated {
+  int buf [[uninit]] [4];
+  int *elem [[ref_to_uninit]];
+  int n = 0;
+  Seated() : elem(buf) {
+    std::construct_at(elem, 1);
+    n = buf[0];
+  }
+  Seated(int) : elem(buf) {
+    std::construct_at(elem, 1);
+    std::construct_at(&buf[0], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  }
+};
+
+// R3:572: a lifecycle array destroyed whole is reconstructed through a
+// pointer seated at it
+void lifecycle_through() {
+  E arr[2];
+  std::destroy(arr, arr + 2);
+  E *p [[ref_to_uninit]] = arr;
+  std::construct_at(p, E{});
+  std::construct_at(p + 1, E{});
+}
+
+// R3:482: &a[0] of a std::array seats the pointer at the array
+int std_array_elem0() {
+  std::array<int, 4> a [[uninit]];
+  int *p [[ref_to_uninit]] = &a[0];
+  *p = 1;
+  return a[0] + a[1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:482: a marked reference bound to a[0] refers to the array
+int ref_elem0() {
+  int a [[uninit]] [4];
+  int &r [[ref_to_uninit]] = a[0];
+  std::construct_at(&r, 1);
+  return a[0];
+}
+
+// R3:591: "I1 could be == 2", the known position through the pointer and
+// the variable index by name, or the reverse
+void known_then_var_named(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::construct_at(p + 1, 1);
+  std::construct_at(&a[i], 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+void known_then_var_through(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::construct_at(&a[1], 1);
+  std::construct_at(p + i, 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:587, R3:581: an array of more than 16 elements gets the indices named
+// through the pointer
+int sparse_through() {
+  int a [[uninit]] [32];
+  int *p [[ref_to_uninit]] = a;
+  std::construct_at(p + 5, 1);
+  return p[5] + a[5];
+}
+void sparse_twice() {
+  int a [[uninit]] [32];
+  int *p [[ref_to_uninit]] = a;
+  std::construct_at(p + 5, 1);
+  std::construct_at(p + 5, 2); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:409: arms seated at different arrays give an anonymous referent
+int either_arm(bool c) {
+  int a [[uninit]] [4];
+  int b [[uninit]] [4];
+  int *p [[ref_to_uninit]] = c ? a : b;
+  std::construct_at(p + 1, 1);
+  return p[1];
+}
+
+// R3:482: a flat fill through a pointer seated at a two-dimensional array
+int flat_through() {
+  int m [[uninit]] [2][2];
+  int *p [[ref_to_uninit]] = &m[0][0];
+  std::uninitialized_fill(p, p + 4, 0);
+  return m[1][1];
+}
+
+// R3:394: an unmarked binding of the pointer reads its start object, one of
+// the array the whole array
+void unmarked_after_start() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::construct_at(p, 1);
+  sink(p);
+  sink(a); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+}
+
+// R3:415, R3:482: a copy of the seated pointer refers to the array too
+int copy_of_seat() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  int *q [[ref_to_uninit]] = p;
+  std::construct_at(q, 1);
+  return a[0];
+}
+
+// R3:158, R3:249: a fill through the pointer of the array's extent
+// initializes the array whole
+int fill_through_var(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::uninitialized_fill(p, p + 4, 0);
+  return a[i];
+}
+
+// R3:699: a fill of a count the analysis does not see initializes the start
+// object alone
+int fill_n_through_var(int n, int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::uninitialized_fill_n(p, n, 0);
+  return *p + a[i]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:245, R3:85: a fill through the pointer to a count the analysis does
+// not see may leave elements unconstructed at the scope exit
+void fill_n_through(int k) {
+  D buf [[uninit]] [4]; // expected-note {{'buf' is destroyed at the end of its scope}}
+  D *p [[ref_to_uninit]] = buf;
+  std::uninitialized_fill_n(p, k, D{1});
+} // expected-error {{uninitialized storage is destroyed by its scope-exit destructor}}
+
+// R3:409: a pointer bound past the array's start has a referent of its own,
+// so a[1] reads uninitialized and its construction by name is not judged
+// against one through the pointer
+int offset_seat() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a + 1;
+  std::construct_at(p, 1);
+  return a[1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+void offset_seat_twice() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a + 1;
+  std::construct_at(p, 1);
+  std::construct_at(&a[1], 2);
+}
+
+// R3:409: a span built from a decayed array and a count has a referent of
+// its own
+int span_from_pointer() {
+  int a [[uninit]] [4];
+  std::span<int> s [[ref_to_uninit]](a, 4);
+  std::ranges::uninitialized_fill(s, 0);
+  return a[2]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:409: a pointer of another type is not seated at the array
+int void_pointer() {
+  int a [[uninit]] [4];
+  void *pv [[ref_to_uninit]] = a;
+  std::construct_at(static_cast<int *>(pv), 1);
+  return a[0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:699: through the seated pointer, p[i] is judged by its form
+int fill_through_ptr_var(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::uninitialized_fill(p, p + 4, 0);
+  return p[i]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:198-203: a marked range-for over a span of the array constructs each
+// element in turn
+int range_for_span() {
+  int a [[uninit]] [4];
+  std::span<int> s [[ref_to_uninit]](a);
+  for (int &x [[ref_to_uninit]] : s)
+    std::construct_at(&x, 1);
+  return a[0];
+}

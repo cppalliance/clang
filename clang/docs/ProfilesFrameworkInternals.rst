@@ -1235,6 +1235,18 @@ it, and a ``Reseat`` event carries the new referent (``ReseatTarget``): the
 entity a single-leaf source names, what another marked pointer refers to,
 a fresh anonymous referent for an untracked source, the target every arm of the
 source agrees on, or unidentified when the arms disagree and one is tracked.
+A source naming exactly the first element of an array, as an object of the
+pointer's pointee type -- a decayed array, ``&a[0]``, ``&m[0][0]``, a
+reference bound to ``a[0]``, ``a.data()`` (``TrackedStorage::seatOf``) --
+*seats* the pointer or reference at the array (P4222R2 §4.3: the marker is
+on the area of memory pointed to).  It refers to the array, and a leaf or
+event naming its referent whole names the object of its pointee type at the
+array's start, the elements [0, span) (``TrackedStorage::seatSpan``), as
+``*p`` names ``p[0]``; positions through it count from the array's start.
+Arms seated at different arrays give an anonymous referent, as untracked
+arms do.  A marked handle's referent names its range whole and a marked
+range-for element's another element on each iteration
+(``TrackedEntity::Range``), so neither is seated.
 A reseat to a fresh or escaped referent leaves every pointer that refers to
 the replaced one unidentified; only a pointer that a chain of ``ViaPointer``
 or ``Alias`` reseats connects to it can (``TrackedStorage::AliasClasses``).  An
@@ -1242,7 +1254,10 @@ identified referent named by a marked binding is asserted unassigned (``Must``,
 ``May``, ``MembersPending``, ``Constructed``, and ``PartConstructed`` cleared,
 ``MayUnassigned`` set, ``MayDestroyed`` and ``Esc`` kept); the ``Reseat``
 follows the binding's ``Binding`` event in block order, so the judgment sees
-the pre-assertion state.  A lifecycle entity and the current object are not
+the pre-assertion state.  A seat asserts nothing: the binding judged the
+array (whole for a decayed array, element 0 for ``&a[0]``), and asserting
+the array would make uninitialized the elements the binding did not name.
+A lifecycle entity and the current object are not
 asserted (``TrackedStorage::isLifetimeOnly``): their state is their
 lifetime's, so every later binding of them is judged against it -- a second
 marked binding of live storage is rejected as the first is, an unmarked one
@@ -1676,7 +1691,10 @@ enters in its storage's state.  One pre-pass (``collectElementDesignations``)
 creates them before the events are extracted: storage gets elements only
 when a lifecycle leaf, or an argument a call initializes, names a constant
 index of it, resolved statically to the leaf's own storage (an obligated
-parameter's ``ParamReferent``), never through ``AliasClasses``.  *Dense*
+parameter's ``ParamReferent``), never through ``AliasClasses``; an index
+named through a marked pointer is named also of each array a binding of the
+body may seat it at, directly or through the pointers it copies, but not of
+a pointer's own referent reached through a copy.  *Dense*
 storage, of known extent N up to 16, gets all N elements, or none when the
 body's cap of 256 cannot hold them; *sparse* storage -- of unknown extent (a
 marked pointer's, handle's, or pointer member's referent) or larger -- gets
@@ -1715,9 +1733,17 @@ offset handle, an end the analysis does not see -- sets no element's
 storage's ``VarDestroyed``, a certain write of an element that element's.
 An event through a pointer reaches the elements of the storage it refers to
 there (``referent``): one that storage has no element for reaches the
-storage only.  A construction at a constant index adds an event that reaches
-the elements it names alone
-(``DefAssignEvent::ElementsOnly``) beside its storage's own.  A known row's
+storage only.  Through a pointer seated at an array, a credit that names
+the referent whole reaches the start object's elements, the array's storage
+taking it as a part event (``MayWrite``, and ``RangePart`` for a range
+credit) unless it covers the array's extent: a pointer is no whole credit of
+what it is seated at, as it is none of its own referent
+(``FlowState::WholeRange``), so ``std::uninitialized_fill_n(p, n, v)``
+initializes ``*p`` but not ``a[i]``; a read, binding, or construction naming
+the referent whole is judged by the start object's elements
+(``leafElements``).  A construction at a constant index adds an event that
+reaches the elements it names alone (``DefAssignEvent::ElementsOnly``)
+beside its storage's own.  A known row's
 range (``rangeElements``) reaches an *interval* of elements when its end,
 count, or source length is a constant position of the storage its first
 position names -- counted in the range's value type, and through a marked
@@ -1935,12 +1961,16 @@ Deliberate Strictnesses
   constant (``std::fill(a, a + n, 0)``): into a still-uninitialized
   ``[[uninit]]`` array such a call is rejected like any unmarked binding
   (``std::uninitialized_fill`` and ``memset`` initialize).
-- A marked pointer bound to a decayed ``[[uninit]]`` array
-  (``int *p [[ref_to_uninit]] = a;``) refers to an anonymous referent of its
-  own, as the array names one element there (P4222R2 §5.4): a credit through
-  it initializes that referent, not the array, so ``a[2]`` is rejected after
-  ``std::uninitialized_fill(p, p + 4, v)``; the remedy is a credit naming the
-  array.
+- A marked pointer bound past an array's start (``a + 1``, ``&a[2]``) or
+  with another pointee type than the array's elements, and a handle built
+  from a decayed array and a count (``std::span<int> s(a, 4)``), refer to an
+  anonymous referent of their own: a credit through them initializes that
+  referent, not the array, so ``a[1]`` is rejected after
+  ``std::construct_at(p, v)`` through ``int *p [[ref_to_uninit]] = a + 1;``;
+  the remedy is a pointer to the array's start or a credit naming the array.
+  A read at a variable index through a pointer seated at an array (``p[i]``)
+  is judged by its form, even after the array is initialized whole; the
+  remedy is ``a[i]`` or ``std::now_init``.
 - A marked pointer's elements at a variable index are judged by their form:
   ``p[i]`` is rejected even after ``std::uninitialized_fill_n(p, n, v)``, as
   the pointer's extent is unknown -- ``*p``, ``std::now_init(p)``, or an
@@ -1960,7 +1990,8 @@ Deliberate Strictnesses
   one of storage a pointer refers to that the leaf's static resolution does
   not name (``int *q [[ref_to_uninit]] = p;``, then
   ``std::construct_at(q + 1, v)`` and a read of ``q[1]``, which reaches ``p``'s
-  referent).
+  referent).  An index named through a pointer seated at an array is named
+  of the array too.
 - A reference to a marked handle that a lambda or block reaches by capture
   (``const auto &r = s; [&] { return *r.data(); }``) is judged by its form
   there, as the marked handle: the referent's state is the enclosing
@@ -2251,7 +2282,10 @@ Missed Diagnostics
   whole.  The scope exit of a larger array, or of one whose elements the body
   does not name at constant indices, is judged by the array's state, so an
   element never constructed is destroyed without a diagnostic while another
-  was constructed on some path.  Reads are stricter: a destroy on any path
+  was constructed on some path -- also after a credit to a count the
+  analysis does not see through a pointer seated at the array
+  (``std::uninitialized_fill_n(p, k, v)`` over ``D buf[32]``), which
+  initializes it in part.  Reads are stricter: a destroy on any path
   spoils a read at the join (P4222R2 §1.3); acceptance errs away from false
   positives, reads toward the paper.
 - A reinitializer's exemption from ``destroy_uninit`` is call-wide, so its
@@ -2308,6 +2342,11 @@ Missed Diagnostics
   -- past the element caps, or of storage the leaf's static resolution does
   not name -- is judged by its storage, so a second construction of such an
   element past the first is not detected.
+- A construction or destroy through a pointer bound past an array's start
+  (``int *p [[ref_to_uninit]] = a + 1;``) and one of the same element by its
+  name are not judged against each other, as the pointer has a referent of
+  its own (Deliberate Strictnesses): ``std::construct_at(p, v)`` then
+  ``std::construct_at(&a[1], v)`` is accepted.
 - Constructions at positions the analysis does not resolve are not judged
   against each other, nor is a later known position against them -- the
   orders P4222R2 §4.6's example does not show: two constructions at a

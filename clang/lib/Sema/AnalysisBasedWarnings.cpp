@@ -1941,6 +1941,11 @@ struct TrackedEntity {
   /// member's MemberPointee, or a pointer parameter's ParamReferent -- whose
   /// extent is unknown, so no credit makes it whole (FlowState::WholeRange).
   bool PointerReferent = false;
+  /// The referent of a marked handle, which names its range whole, or of a
+  /// marked range-for element, which names another element of its range on
+  /// each iteration: neither names the object at the start of what it refers
+  /// to (TrackedStorage::seatSpan).
+  bool Range = false;
   /// A lifecycle entity: storage tracked only because a lifecycle leaf of the
   /// body names it (collectLifecycleNames) -- a member of the current object
   /// (SemaProfiles::lifecycleMember), tracked whole, a base of it, or a local
@@ -2467,6 +2472,52 @@ struct TrackedStorage {
       return 1;
     return SemaProfiles::designationExtent(Ctx, T);
   }
+  /// The base elements of the storage \p R that a leaf or event naming whole
+  /// the referent of the marked pointer or reference whose entity is \p Idx
+  /// reaches when that pointer refers to \p R: the object of its pointee type
+  /// at R's start, where that spans less than R's extent (the pointer is
+  /// seated at an array, seatOf); none where it names R whole.
+  std::optional<uint64_t> seatSpan(unsigned Idx, unsigned R) const {
+    const TrackedEntity &P = Entities[Idx];
+    if (R == Idx || P.Range ||
+        (P.K != TrackedEntity::Kind::Pointee &&
+         P.K != TrackedEntity::Kind::MemberPointee))
+      return std::nullopt;
+    std::optional<uint64_t> N = extentOf(R), Span = spanOf(P.Type);
+    if (!N || !Span || *Span >= *N)
+      return std::nullopt;
+    return Span;
+  }
+  /// True if a marked pointer or reference to \p Pointee can be seated at the
+  /// start of the storage entity \p R: array storage that gets Element
+  /// entities (elementStorage), is no marked pointer's referent, and whose
+  /// base element type is the pointee's.
+  bool seats(QualType Pointee, unsigned R) const {
+    const TrackedEntity &E = Entities[R];
+    return !Pointee.isNull() && !Pointee->isDependentType() &&
+           elementStorage(R) && SemaProfiles::holdsOwnElements(E.Type) &&
+           !E.PointerReferent &&
+           designationKey(Ctx, SemaProfiles::designationBaseElement(Pointee)) ==
+               designationKey(Ctx,
+                              SemaProfiles::designationBaseElement(E.Type));
+  }
+  /// The array a marked pointer or reference of type \p T bound to the leaf
+  /// \p Leaf is seated at (seatSpan): storage whose first element the leaf
+  /// names exactly, as an object of the pointee type (seats) -- a decayed
+  /// array, &a[0], &m[0][0], a reference to a[0] -- not through a handle.
+  std::optional<unsigned> seatOf(const SemaProfiles::ShapeLeaf &Leaf,
+                                 bool AsPointerValue, QualType T) const {
+    if (T.isNull() || (!T->isPointerType() && !T->isReferenceType()))
+      return std::nullopt;
+    QualType Pointee =
+        T->isPointerType() ? T->getPointeeType() : T.getNonReferenceType();
+    Resolution E = resolveElementLeaf(Leaf, AsPointerValue);
+    if (!E.Entity || E.ElementIndex != 0u || !E.ElementExact || E.ViaHandle ||
+        spanOf(Pointee) != std::optional<uint64_t>(E.ElementSpan) ||
+        !seats(Pointee, *E.Entity))
+      return std::nullopt;
+    return E.Entity;
+  }
   /// Append the Element entities of the storage entity \p Storage at the
   /// sorted, distinct base-element indices \p Indices, every element of
   /// storage of known extent when \p Dense.
@@ -2751,6 +2802,9 @@ unsigned TrackedStorage::addLocalEntity(TrackedEntity::Kind K, const VarDecl *V,
   E.Entry = Entry;
   E.PointerReferent =
       K != TrackedEntity::Kind::WholeLocal && V->getType()->isPointerType();
+  E.Range = K == TrackedEntity::Kind::Pointee &&
+            (SemaProfiles::isHandleType(V->getType()) ||
+             SemaProfiles::isMarkedRangeForElement(V));
   unsigned Idx = Entities.size();
   Entities.push_back(std::move(E));
   // A construction alias always refers to other storage.
@@ -3345,8 +3399,9 @@ TrackedStorage::markedPointerObject(const SemaProfiles::ShapeLeaf &Leaf) const {
 /// several storages, each may be. Reseat: the marked pointer, reference, or
 /// handle Idx refers, from here, to the storage DefAssignEvent::RT describes
 /// and, when a marked binding names an identified referent its marker asserts
-/// (ReseatTarget::Entity, ViaPointer), asserts it unassigned: Must and May
-/// cleared, MayUnassigned set, MayDestroyed and Esc kept. Escape: Idx may have
+/// (ReseatTarget::Entity, ViaPointer) and is not seated at an array
+/// (TrackedStorage::seatSpan), asserts it unassigned: Must and May cleared,
+/// MayUnassigned set, MayDestroyed and Esc kept. Escape: Idx may have
 /// been destroyed or released by one of several arms or an opaque callee:
 /// possibly assigned or not, and not destroyed. Reset: Idx belongs to a local
 /// whose declaration runs here, which begins a new object each time (a loop's
@@ -3386,15 +3441,18 @@ enum class DefAssignEventKind {
 enum class ReseatTarget {
   /// Its own anonymous referent, whose state is reset to unassigned: the
   /// source is one the analysis does not track (an allocation, pointer
-  /// arithmetic, a null pointer, a decayed array, a subobject, a conditional
-  /// with no tracked arm).
+  /// arithmetic past an array's start, a null pointer, a subobject, a
+  /// conditional with no tracked arm or with arms seated at different
+  /// arrays).
   Fresh,
   /// Its own anonymous referent in unknown state: a mutable alias of the
   /// pointer object was handed out (P4222R2 §4.3).
   Escaped,
   /// The entity DefAssignEvent::Aux (`&u`, `&a.m`, `&m`, `u` for a
   /// reference), which the binding's marker asserts uninitialized unless it
-  /// is tracked only for its lifetime (TrackedStorage::isLifetimeOnly).
+  /// is tracked only for its lifetime (TrackedStorage::isLifetimeOnly), or
+  /// the array whose first element the source names, which it does not
+  /// assert (TrackedStorage::seatOf).
   Entity,
   /// What the marked pointer, reference, or handle DefAssignEvent::Aux refers
   /// to there (q, &*q, &r, *q for a reference), which the binding's
@@ -4079,10 +4137,26 @@ static std::optional<unsigned> referent(unsigned Idx, const FlowState &St,
   return T;
 }
 
+/// The base elements [first, second) of the storage \p R that the binding
+/// leaf \p L names at a constant position: those of its ElementIndex, or,
+/// for a leaf naming whole, or below its start object, the referent of a
+/// marked pointer seated at \p R, that start object's
+/// (TrackedStorage::seatSpan).
+static std::optional<std::pair<uint32_t, uint32_t>>
+leafElements(const BindingLeaf &L, unsigned R, const TrackedStorage &Storage) {
+  if (L.ElementIndex)
+    return std::pair{*L.ElementIndex, *L.ElementIndex + L.ElementSpan};
+  if (L.Entity && !L.Element && !L.PointerElement && !L.VariableIndex)
+    if (std::optional<uint64_t> N = Storage.seatSpan(*L.Entity, R))
+      return std::pair{0u, uint32_t(*N)};
+  return std::nullopt;
+}
+
 /// The state of one binding leaf under \p St: its entity's referent's bits --
-/// of the Element entities a leaf names at a constant index (through a marker,
-/// where they are initialized), and with those of dense storage's elements for
-/// a leaf naming it whole -- Unknown when the referent is not identified.
+/// of the Element entities a leaf names at a constant position (leafElements;
+/// through a marker, where they are initialized), and with those of dense
+/// storage's elements for a leaf naming it whole -- Unknown when the referent
+/// is not identified.
 /// Storage assigned on some
 /// path but not every one is Uninitialized for a consumer that requires
 /// initialization on \p EveryPath (P4222R2 §1.3) when a path that knows its
@@ -4127,14 +4201,16 @@ static LeafState leafState(const BindingLeaf &L, const FlowState &St,
                ? LeafState::Unknown
                : LeafState::Initialized;
   };
-  // Elements at a constant index that each have an Element entity are judged
-  // by their own state alone -- unless initialized while the storage has a
-  // pending member; through a marker, only initialized ones are. Otherwise
-  // the leaf is judged as without them, an element of a marked pointer's
-  // referent by its form.
-  if (L.ElementIndex && R && !St.has(*L.Entity, FlowState::Offset)) {
+  // Elements at a constant position that each have an Element entity are
+  // judged by their own state alone -- unless initialized while the storage
+  // has a pending member; through a marker, only initialized ones are.
+  // Otherwise the leaf is judged as without them, an element of a marked
+  // pointer's referent by its form.
+  std::optional<std::pair<uint32_t, uint32_t>> Named =
+      R ? leafElements(L, *R, Storage) : std::nullopt;
+  if (Named && !St.has(*L.Entity, FlowState::Offset)) {
     std::optional<LeafState> Elems;
-    for (uint32_t I = *L.ElementIndex, N = I + L.ElementSpan; I != N; ++I) {
+    for (uint32_t I = Named->first, N = Named->second; I != N; ++I) {
       std::optional<unsigned> E = Storage.elementEntity(*R, I);
       if (!E) {
         Elems.reset();
@@ -4231,8 +4307,8 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
   // A construction on some path may have constructed the storage a marked
   // target's leaf names: whole or at its start, or, for a leaf naming it
   // whole, part of it -- for an object named whole, any of its members; for
-  // elements at a constant index that each have an Element entity, one of
-  // them.
+  // elements at a constant position that each have an Element entity, one of
+  // them (leafElements).
   auto MayBeConstructed = [&](const BindingLeaf &L) {
     if (L.Range.first != L.Range.second) {
       for (unsigned I = L.Range.first; I != L.Range.second; ++I)
@@ -4244,10 +4320,11 @@ static void judgeBindingSite(const BindingSite &Site, const FlowState &St,
     if (!L.Entity || St.has(*L.Entity, FlowState::Offset))
       return false;
     std::optional<unsigned> R = referent(*L.Entity, St, Storage);
-    if (L.ElementIndex && R) {
+    std::optional<std::pair<uint32_t, uint32_t>> Named =
+        R ? leafElements(L, *R, Storage) : std::nullopt;
+    if (Named) {
       bool All = true, Any = false;
-      for (uint32_t I = *L.ElementIndex, N = I + L.ElementSpan; I != N && All;
-           ++I) {
+      for (uint32_t I = Named->first, N = Named->second; I != N && All; ++I) {
         std::optional<unsigned> E = Storage.elementEntity(*R, I);
         All = E.has_value();
         Any |= E && St.has(*E, FlowState::Constructed);
@@ -4659,7 +4736,12 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
         return std::nullopt;
       return S;
     }
-    if (R && *R != Ev.Idx && !Storage.covers(Ev.Designated, *R, Ev.RawExempt))
+    // Through a pointer seated at an array the designation covers the object
+    // at its start, of the pointee's type.
+    if (R && *R != Ev.Idx &&
+        !Storage.covers(Ev.Designated,
+                        Storage.seatSpan(Ev.Idx, *R) ? Ev.Idx : *R,
+                        Ev.RawExempt))
       return std::nullopt;
     // A marked pointer to a base class reaches only the base subobject of a
     // referent of a derived class.
@@ -4856,10 +4938,17 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
       Construct(Ev);
       if (std::optional<unsigned> R = WriteTarget(Ev)) {
         WriteElements(Ev, *R, /*May=*/false);
-        // Through an offset handle a credit reaches part of the referent.
-        if (St.has(Ev.Idx, FlowState::Offset)) {
+        // Through an offset handle a credit reaches part of the referent, and
+        // so does one through a pointer seated at an array that does not
+        // cover its extent: it writes the elements its position reaches, and
+        // a range credit leaves the array RangePart.
+        bool Seated = !Ev.Sub.Class && Storage.seatSpan(Ev.Idx, *R) &&
+                      !CoversExtent(Ev, *R);
+        if (St.has(Ev.Idx, FlowState::Offset) || Seated) {
           WriteStorage(Ev, *R, MayWrite);
           St.update(*R, 0, FlowState::VarDestroyed);
+          if (Seated && Ev.Range != RangeCredit::None)
+            St.update(*R, FlowState::RangePart);
           break;
         }
         WriteStorage(Ev, *R, Write);
@@ -5117,11 +5206,12 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
                                                           : St.target(Ev.Aux);
         break;
       }
-      // The binding's marker asserts the referent uninitialized; see
-      // ReseatTarget.
+      // The binding's marker asserts the referent uninitialized, but for an
+      // array it is seated at; see ReseatTarget.
       if ((Ev.RT == ReseatTarget::Entity ||
            Ev.RT == ReseatTarget::ViaPointer) &&
-          NewTarget != UnknownTarget && !Storage.isLifetimeOnly(NewTarget))
+          NewTarget != UnknownTarget && !Storage.isLifetimeOnly(NewTarget) &&
+          !Storage.seatSpan(Ev.Idx, NewTarget))
         WithParts(NewTarget, [&](unsigned I) {
           St.update(I, FlowState::MayUnassigned,
                     FlowState::Must | FlowState::May |
@@ -7630,11 +7720,12 @@ static void extractStdInitEvents(
     // operand, leaf walk, and resolver (AddBinding,
     // TrackedStorage::resolveFlowLeaf) so the two agree on the source's shape:
     // the one tracked entity a single leaf names (&u, &a.m, u for a
-    // reference), what a single marked pointer or reference leaf refers to
-    // (q, &*q, &r), the target every leaf agrees on, nothing identifiable
-    // when the leaves disagree and one is tracked, and otherwise an anonymous
-    // referent -- also for a decayed [[uninit]] array, which the binding judges
-    // by the array's state but which names one element (P4222R2 §5.4).
+    // reference), the array whose first element it names
+    // (TrackedStorage::seatOf), what a single marked pointer or reference leaf
+    // refers to (q, &*q, &r), the target every leaf agrees on, an anonymous
+    // referent when the leaves are seated at different arrays, nothing
+    // identifiable when they otherwise disagree and one is tracked, and
+    // otherwise an anonymous referent.
     auto ReseatTargetFor =
         [&](const Expr *Src, QualType T) -> std::pair<ReseatTarget, unsigned> {
       std::pair<ReseatTarget, unsigned> Fresh{ReseatTarget::Fresh, 0};
@@ -7723,6 +7814,8 @@ static void extractStdInitEvents(
       // Per leaf: the one tracked entity it names, what a marked pointer or
       // reference leaf refers to, or an anonymous referent.
       SmallVector<std::pair<ReseatTarget, unsigned>, 2> Targets;
+      // Per leaf, the target without the seat at an array's start.
+      SmallVector<std::pair<ReseatTarget, unsigned>, 2> Unseated;
       bool AnyTracked = false;
       SemaProfiles::forEachTargetLeaf(
           Operand, [&](const SemaProfiles::ShapeLeaf &Leaf) {
@@ -7748,10 +7841,23 @@ static void extractStdInitEvents(
               if (Part.first != Part.second)
                 RT = {ReseatTarget::Unknown, 0};
             }
+            // The first element of an array (a decayed array, &a[0], a
+            // reference to a[0]) seats the pointer or reference there.
+            Unseated.push_back(RT);
+            if (RT.first == ReseatTarget::Fresh)
+              if (std::optional<unsigned> E =
+                      Storage.seatOf(Leaf, AsPointerValue, T))
+                RT = {Storage.Entities[*E].isPointee()
+                          ? ReseatTarget::ViaPointer
+                          : ReseatTarget::Entity,
+                      *E};
             Targets.push_back(RT);
           });
       if (Targets.empty())
         return Fresh;
+      // Arms seated at different arrays give an anonymous referent.
+      if (!llvm::all_equal(Targets) && llvm::all_equal(Unseated))
+        return Unseated.front();
       if (!llvm::all_equal(Targets))
         return AnyTracked ? std::pair{ReseatTarget::Unknown, 0u} : Fresh;
       return Targets.front();
@@ -9777,27 +9883,126 @@ static constexpr unsigned MaxElementsPerBody = 256;
 /// member, an obligated parameter's referent, or a construction alias's --
 /// that a lifecycle leaf (forEachLifecycleLeaf, credits included) names at a
 /// constant index, or a range of constant bounds covers (rangeElements),
-/// resolved statically to the leaf's own storage (elementStorage): every
-/// element of storage of known extent up to MaxElementsPerStorage (dense),
-/// else the constant indices any leaf of the body names there, smallest
-/// first (sparse); at most MaxElementsPerBody, in harvest order.
+/// resolved statically to the leaf's own storage (elementStorage) and,
+/// through a marked pointer, to each array a binding of the body may seat it
+/// at (TrackedStorage::seatOf): every element of storage of known extent up
+/// to MaxElementsPerStorage (dense), else the constant indices any leaf of
+/// the body names there, smallest first (sparse); at most MaxElementsPerBody,
+/// in harvest order.
 static void collectElementDesignations(Sema &S, const Decl *D,
                                        TrackedStorage &Storage) {
   // The constant indices named of each storage entity; past the gate, of
   // single elements alone (a row a subscript steps through names none).
   llvm::MapVector<unsigned, SmallVector<uint32_t, 4>> Named;
+  // What the bindings of the body may make each marked pointer or reference
+  // refer to (ReseatTargetFor): an array it is seated at, or another one's
+  // referent, which it copies; collected once a leaf names an index.
+  llvm::DenseMap<unsigned, SmallVector<unsigned, 1>> Seats;
+  bool SeatsCollected = false;
+  auto AddSeats = [&](unsigned Pointee, const Expr *Src, QualType T) {
+    bool AsPointerValue;
+    const Expr *Operand =
+        Src && !T.isNull()
+            ? SemaProfiles::bindingSourceOperand(Src, T, AsPointerValue)
+            : nullptr;
+    if (!Operand)
+      return;
+    SemaProfiles::forEachTargetLeaf(
+        Operand, [&](const SemaProfiles::ShapeLeaf &Leaf) {
+          TrackedStorage::Resolution R =
+              Storage.resolveFlowLeaf(Leaf, AsPointerValue);
+          std::optional<unsigned> To =
+              R.Entity && !R.Subobject
+                  ? R.Entity
+                  : Storage.seatOf(Leaf, AsPointerValue, T);
+          if (To && *To != Pointee &&
+              (Storage.Entities[*To].isPointee() ||
+               SemaProfiles::holdsOwnElements(Storage.Entities[*To].Type)))
+            Seats[Pointee].push_back(*To);
+        });
+  };
+  // The bindings of a body with a marked pointer, reference, or pointer
+  // member: a declaration, a store, a constructor's member initializer.
+  auto CollectSeats = [&] {
+    SeatsCollected = true;
+    if (Storage.MemberPointerRange.first == Storage.MemberPointerRange.second &&
+        llvm::none_of(Storage.LocalEntity, [&](const auto &L) {
+          return Storage.Entities[L.second].K == TrackedEntity::Kind::Pointee;
+        }))
+      return;
+    forEachAnalyzedStmt(D, [&](const Stmt *St) {
+      if (const auto *DS = dyn_cast<DeclStmt>(St)) {
+        for (const Decl *Dl : DS->decls())
+          if (const auto *V = dyn_cast<VarDecl>(Dl))
+            if (auto It = Storage.LocalEntity.find(V);
+                It != Storage.LocalEntity.end() &&
+                Storage.Entities[It->second].K ==
+                    TrackedEntity::Kind::Pointee &&
+                !Storage.Entities[It->second].Range)
+              AddSeats(It->second, V->getInit(), V->getType());
+      } else if (const auto *BO = dyn_cast<BinaryOperator>(St);
+                 BO && BO->getOpcode() == BO_Assign) {
+        if (std::optional<unsigned> Idx =
+                Storage.markedPointerObject({BO->getLHS(), {}}))
+          AddSeats(*Idx, BO->getRHS(), BO->getLHS()->getType());
+      }
+    });
+    const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
+    if (!Ctor)
+      return;
+    for (const CXXCtorInitializer *CI : Ctor->inits()) {
+      const FieldDecl *F =
+          CI->isAnyMemberInitializer() ? CI->getAnyMember() : nullptr;
+      if (!F)
+        continue;
+      if (std::optional<unsigned> Root =
+              Storage.memberPointerRoot(MemberStep{BasePath(), F})) {
+        const Expr *Init = CI->getInit();
+        if (const auto *DIE = dyn_cast<CXXDefaultInitExpr>(Init))
+          Init = DIE->getExpr();
+        AddSeats(*Root, Init, F->getType());
+        continue;
+      }
+      // A marked pointer member below the member, by its aggregate
+      // initializer.
+      if (!CI->isWritten())
+        continue;
+      for (unsigned Idx = Storage.MemberPointerRange.first;
+           Idx != Storage.MemberPointerRange.second; ++Idx) {
+        ArrayRef<MemberStep> Steps = Storage.Entities[Idx].Steps;
+        if (Steps.size() > 1 && Steps.front().Bases.empty() &&
+            Steps.front().Field->getCanonicalDecl() == F->getCanonicalDecl())
+          AddSeats(Idx,
+                   aggregateInitializerFor(CI->getInit(), Steps.drop_front()),
+                   Steps.back().Field->getType());
+      }
+    }
+  };
+  // Note the indices \p R names of its storage and, through the seats, of
+  // each array a pointer it names may refer to; a pointer's own referent
+  // reached that way gets none.
   auto Note = [&](const TrackedStorage::Resolution &R, bool Gate) {
     std::optional<ElementPosition> P = elementPositionOf(R);
     if (!P || P->Pos != EventPos::Interval || (!Gate && P->Hi - P->Lo != 1))
       return;
-    std::optional<unsigned> Idx = Storage.elementStorage(P->Entity);
-    if (!Idx)
-      return;
-    auto It = Gate ? Named.try_emplace(*Idx).first : Named.find(*Idx);
-    if (It == Named.end())
-      return;
-    for (uint32_t I = P->Lo; I != P->Hi && I < (1u << 16); ++I)
-      It->second.push_back(I);
+    if (!SeatsCollected)
+      CollectSeats();
+    SmallVector<unsigned, 2> Work(1, P->Entity), Seen;
+    while (!Work.empty()) {
+      unsigned Ent = Work.pop_back_val();
+      if (llvm::is_contained(Seen, Ent))
+        continue;
+      Seen.push_back(Ent);
+      llvm::append_range(Work, Seats.lookup(Ent));
+      std::optional<unsigned> Idx = Storage.elementStorage(Ent);
+      if (!Idx || (Ent != P->Entity && Storage.Entities[Ent].isPointee()))
+        continue;
+      auto It = Gate ? Named.try_emplace(*Idx).first : Named.find(*Idx);
+      if (It == Named.end())
+        continue;
+      for (uint32_t I = P->Lo; I != P->Hi && I < (1u << 16); ++I)
+        It->second.push_back(I);
+    }
   };
   forEachLifecycleLeaf(
       S, D,
