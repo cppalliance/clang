@@ -1842,15 +1842,14 @@ struct WithArrMember {
 
 // Discarded values and address-taking apply no lvalue-to-rvalue conversion
 // and are not reads; bindings to the array or its elements stay the
-// ref_to_uninit checks' territory (regression guards, unchanged behavior). An
-// element store is not a read either, but is itself banned as delayed
-// initialization (uninit_write; full coverage in
-// safety-profile-init-write.cpp).
+// ref_to_uninit checks' territory. An element store is not a read either: at
+// a constant index it initializes the element (full coverage in
+// safety-profile-init-write.cpp), which a marked binding then may not name.
 void test_element_read_negatives(int i) {
   [[uninit]] int a[2];
-  a[0] = 1;                         // expected-error {{writing an element of an '[[uninit]]' object does not initialize it under profile 'std::init'; initialize the whole object}}
+  a[0] = 1;
   (void)a[0];                       // OK: discarded value
-  int *p [[ref_to_uninit]] = &a[0]; // OK: address-of is not a read; binding checked by ref_to_uninit
+  int *p [[ref_to_uninit]] = &a[0]; // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory under profile 'std::init'}}
   int *q [[ref_to_uninit]] = a;     // OK: array decay is a binding, not a read
   // no-profiles-warning@+1 {{'profiles::suppress' attribute ignored}}
   [[profiles::suppress(std::init, rule: "uninit_read")]] { take_value(a[i]); } // OK: rule-targeted suppress
@@ -2047,11 +2046,10 @@ void test_pointee_no_self_credit(int *p [[ref_to_uninit]]) {
   *p = *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
 }
 
-// Element stores neither initialize nor invalidate (§5.4/§5.5: element-wise
-// state is untrackable by design)...
-void test_subscript_store_no_credit(int *p [[ref_to_uninit]]) {
+// A store to p[0] initializes the object *p names
+void test_subscript_store_credits_start(int *p [[ref_to_uninit]]) {
   p[0] = 1;
-  int x = *p; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory under profile 'std::init'}}
+  int x = *p;
   (void)x;
 }
 

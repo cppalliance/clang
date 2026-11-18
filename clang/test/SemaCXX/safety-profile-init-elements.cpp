@@ -44,6 +44,10 @@
 // RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/seated.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/seated.cpp
 // RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/seated.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/stores.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=no-profiles -std=c++23 -fexceptions -fcxx-exceptions -isystem %t/sys %t/stores.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -DLEADING_ERROR -fexceptions -fcxx-exceptions -isystem %t/sys %t/stores.cpp
+// RUN: %clang_cc1 -fsyntax-only -verify=expected -fprofiles -fprofiles-verify-deferred-checks -std=c++23 -Wunreachable-code -fexceptions -fcxx-exceptions -isystem %t/sys %t/stores.cpp
 
 // std::init: an element of an array the body names at a constant index has
 // state of its own (ProfilesFramework.rst, "Reads of Uninitialized
@@ -2306,4 +2310,221 @@ void seated_loop(int k) {
   int *p [[ref_to_uninit]] = a;
   for (int i = 0; i < k; ++i)
     std::construct_at(p + i, 1);
+}
+
+//--- stores.cpp
+// no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
+[[profiles::enforce(std::init)]];
+
+#include <array>
+#include <memory>
+#include <span>
+
+#ifdef LEADING_ERROR
+int leading_unrelated_error = undeclared_identifier;
+// expected-error@-1 {{use of undeclared identifier 'undeclared_identifier'}}
+// no-profiles-error@-2 {{use of undeclared identifier 'undeclared_identifier'}}
+#endif
+
+struct D {
+  int v;
+};
+struct Pair {
+  int x;
+  int y;
+};
+void sink(const int *);
+
+// R3:578: a store to an element at a constant index initializes it
+int k_store_read() {
+  int a [[uninit]] [4];
+  a[0] = 1;
+  return a[0];
+}
+
+// R3:352: another element stays uninitialized
+int k_store_read_other() {
+  int a [[uninit]] [4];
+  a[0] = 1;
+  return a[1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:578: *a is a[0], and a 2-D store initializes its element alone
+int deref_and_2d_store() {
+  int a [[uninit]] [1];
+  *a = 1;
+  sink(a);
+  int m [[uninit]] [2][2];
+  m[1][0] = 1;
+  int r = m[1][0];
+  return r + m[0][0]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:578: a store to an element of a std::array, by operator[] or at()
+int std_array_store() {
+  std::array<int, 4> a [[uninit]];
+  a[1] = 3;
+  a.at(2) = 4;
+  return a[1] + a.at(2) + a[3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:1092: an array of at most 16 elements is initialized once each element
+// is stored, and not before
+void stores_then_whole() {
+  int a [[uninit]] [2];
+  a[0] = 1;
+  sink(a); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+  a[1] = 2;
+  sink(a);
+}
+
+// R3:572, R3:581: a construction of an element a store initialized, at its
+// index or at a variable one
+void store_then_ctor(int i) {
+  int a [[uninit]] [4];
+  a[1] = 5;
+  std::construct_at(&a[1], 6); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  std::construct_at(&a[i], 6); // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+}
+
+// R3:410: a marked binding of an element a store initialized
+void store_then_marked_bind() {
+  int a [[uninit]] [4];
+  a[1] = 5;
+  int *p [[ref_to_uninit]] = &a[1]; // expected-error {{pointer marked '[[ref_to_uninit]]' must refer to uninitialized memory}}
+  int *q [[ref_to_uninit]] = &a[2];
+  (void)p;
+  (void)q;
+}
+
+// R3:249: a store at a variable index is random access, and a store through
+// a conditional target initializes neither arm
+void var_and_conditional_store(int i, bool c) {
+  int a [[uninit]] [4];
+  int b [[uninit]] [4];
+  a[i] = 1; // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+  (c ? a : b)[1] = 1; // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+}
+
+// R3:578: a compound assignment or increment reads its element first: one a
+// store initialized is updated, an uninitialized one is not
+void compound_store() {
+  int a [[uninit]] [4];
+  a[0] = 1;
+  a[0] += 2;
+  ++a[0];
+  a[1] += 2; // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}} \
+             // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:578: a store of another type than the element's writes part of it and
+// initializes nothing
+int cast_store() {
+  int a [[uninit]] [4];
+  *(char *)a = 0; // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+  return a[0];    // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:578: a store to a member of an element a construction initialized
+int member_store_below_ctor() {
+  D d [[uninit]] [4];
+  std::construct_at(&d[1], D{1});
+  d[1].v = 3;
+  d[2].v = 3; // expected-error {{writing a member of an '[[uninit]]' object does not initialize it}}
+  return d[1].v;
+}
+
+// R3:578: through a marked pointer a store at a constant index initializes
+// that element of its referent, and p[0] the object *p names
+int ptr_k_store_read(int *p [[ref_to_uninit]]) {
+  p[3] = 0;
+  p[0] = 1;
+  return p[3] + *p + p[1]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:578, R3:682: a store at a variable index through a marker is accepted
+// after a construction at a known position
+void ptr_var_store_after_ctor(int *p [[ref_to_uninit]], int i) {
+  std::construct_at(p + 2, 1);
+  p[i] = 0;
+}
+
+// R3:590's reason: after a store at a variable index a read at a constant
+// one is not initialized
+int ptr_var_store_then_read(int *p [[ref_to_uninit]], int i) {
+  p[i] = 0;
+  return p[0]; // expected-error {{read through a '[[ref_to_uninit]]' pointer or reference accesses uninitialized memory}}
+}
+
+// R3:409, R3:578: through a pointer seated at an array a store at a constant
+// index initializes that element of the array
+int seated_k_store() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  p[2] = 1;
+  return a[2] + a[1]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:249: a store at a variable index through a pointer or a span over an
+// [[uninit]] array, or through a pointer member a constructor seats at a
+// member array, is random access to the array
+void seated_var_store(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  p[i] = 1; // expected-error {{writing an element of uninitialized storage reached through a '[[ref_to_uninit]]' pointer or reference does not initialize it}}
+}
+void span_var_store(int i) {
+  int a [[uninit]] [4];
+  std::span<int> s [[ref_to_uninit]](a);
+  s[i] = 1; // expected-error {{writing an element of uninitialized storage reached through a '[[ref_to_uninit]]' pointer or reference does not initialize it}}
+}
+struct SeatedVarStore {
+  int buf [[uninit]] [4];
+  int *elem [[ref_to_uninit]];
+  SeatedVarStore(int i) : elem(buf) {
+    elem[i] = 1; // expected-error {{writing an element of uninitialized storage reached through a '[[ref_to_uninit]]' pointer or reference does not initialize it}}
+  }
+};
+
+// R3:249: a store at a variable index into an array initialized whole is no
+// random access
+void seated_var_store_after_fill(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  std::uninitialized_fill(p, p + 4, 0);
+  p[i] = 1;
+}
+
+// R3:782: a recognized counted loop through a pointer seated at an array
+// stores from the pointer's start
+int seated_store_loop(int n) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  for (int i = 0; i < n; ++i)
+    p[i] = i;
+  return *p;
+}
+
+// R3:249: random access is relegated to suppressed code
+void seated_var_store_suppressed(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  // no-profiles-warning@+1 {{'profiles::suppress' attribute ignored}}
+  [[profiles::suppress(std::init, rule: "uninit_write")]]
+  p[i] = 1;
+}
+
+// R3:1009 (10-05 #1): a class element's assignment is a member call, never
+// an initialization
+void class_element_assignment(Pair *p [[ref_to_uninit]]) {
+  p[2] = Pair{1, 2}; // expected-error {{calling member function 'operator=' binds its implicit object parameter to uninitialized memory}}
+}
+
+// R3:572: a store initializes again an element of a local array its destroy
+// ended
+int lifecycle_store() {
+  int arr[4] = {1, 2, 3, 4};
+  std::destroy_at(&arr[1]);
+  arr[1] = 5;
+  return arr[1];
 }

@@ -323,11 +323,11 @@ struct ArrayFill {
   }
 };
 
-// An element store does not initialize the array
+// An element store at a constant index initializes that element alone
 struct ArrayStoreBefore {
   int a [[uninit]] [4];
   ArrayStoreBefore() {
-    a[0] = 1; // expected-error {{writing an element of an '[[uninit]]' object does not initialize it under profile 'std::init'; initialize the whole object}}
+    a[0] = 1;
     std::uninitialized_fill(a, a + 4, 0);
   }
 };

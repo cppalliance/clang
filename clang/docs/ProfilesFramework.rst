@@ -577,8 +577,9 @@ construct -- reads every subobject) are rejected unless
 the storage is initialized on every path reaching the read (§1.3) -- by a
 whole-entity store, a ``[[must_init]]`` or ``[[now_init]]`` call, or
 ``std::construct_at``; an element at a constant index (``arr[1]``,
-``p[2]``, ``s[2]``) also by a construction of that element (§4.6), and an
-element of an array by its own state alone: not after a destroy of it, nor
+``p[2]``, ``s[2]``) also by a construction of that element or, of a built-in
+type, a store to it (§4.6), and an element of an array by its own state
+alone: not after a destroy of it, nor
 past a range of constant bounds a call initialized (after
 ``std::uninitialized_fill(a, a + 2, v)``, ``a[1]`` is initialized and
 ``a[3]`` is not), while one at a variable index (``arr[i]``) needs the
@@ -717,17 +718,21 @@ to a *proper subobject* of an ``[[uninit]]`` entity is rejected (rule
 store (§1.3) -- by ``std::construct_at`` or a ``[[must_init]]`` or
 ``[[now_init]]`` call; writing
 the whole entity is that entity's initialization, stays legal, and initializes
-the entity for every path after it (see `Binding Pointers and References`_):
+the entity for every path after it (see `Binding Pointers and References`_).
+For a built-in type, a store to an element at a constant index is that
+element's initialization (§4.6), while one at a variable index is random
+access (below):
 
 .. code-block:: c++
 
    struct S { int x; int y; };
 
-   void f() {
+   void f(int i) {
      S s [[uninit]];
      s.x = 1;   // error: writing a member of an [[uninit]] object (uninit_write)
      [[uninit]] int a[2];
-     a[0] = 1;  // error: writing an element of an [[uninit]] object
+     a[0] = 1;  // OK: the write initializes the element a[0]
+     a[i] = 1;  // error: writing an element at a variable index
      int v [[uninit]];
      v = 7;     // OK: the write initializes the whole entity
    }
@@ -749,7 +754,8 @@ destroys such a member whose destructor is non-trivial, judged like an
 
 Subobject writes below the marker are rejected like the named twin: a
 write below a member step initializes nothing (§5.4's piecemeal ban; §4.6
-makes only the whole scalar write an initialization), whether the storage
+makes only a whole scalar write, of the pointee or of an element, an
+initialization), whether the storage
 is reached through a marked pointer, reference, member, or callee return,
 through a recognized allocator's raw result, or through a raw ``new``
 expression.  A class pointee's initialization is ``construct_at`` (its
@@ -757,21 +763,28 @@ expression.  A class pointee's initialization is ``construct_at`` (its
 pointee, the whole ``*p`` store.  For a marked local pointer or reference the
 store is accepted once its referent is initialized on every path reaching it
 (``construct_at(p, ...)`` or a ``[[must_init]]`` or ``[[now_init]]`` call
-first).
+first).  An element store of a built-in type through the marker is accepted:
+at a constant index (``p[2] = v``) it initializes that element of the
+referent, and at a variable index (``p[i] = v``) it may have written any of
+them, except into an ``[[uninit]]`` array as below.
 
 Random access to an ``[[uninit]]`` array is banned (§1.2, §1.3, §9.2), so its
 construction twin is rejected under the same rule: a construction at an
 index that is not a constant (``std::construct_at(&a[i], v)``, a loop of
 them) into an ``[[uninit]]`` local array or ``std::array``, or into a
 member array in a constructor body -- also through a marked pointer bound to
-the array's start -- until the array is initialized on every path.  A
-construction at a constant index initializes that element (§4.6); a
+the array's start -- until the array is initialized on every path.  So is a
+store at a variable index through such a pointer or a marked handle over the
+array (``p[i] = v``), as ``a[i] = v`` is, but as the first statement of a
+recognized counted loop (see `Binding Pointers and References`_).  A
+construction or store at a constant index initializes that element (§4.6); a
 range-for or a ``std::uninitialized_*`` call initializes the array element
 by element.  A marked parameter's referent and an array with a lifetime of
 its own (below) are not covered.
 
 A compound assignment or increment/decrement of such a subobject also reads
-its old value, so the read diagnostic fires alongside this one.  Assigning a
+its old value, so the read diagnostic fires alongside this one; of an
+element at a constant index that is initialized, neither fires.  Assigning a
 whole *class* object marked ``[[uninit]]`` (``s = S{1, 2};``) is caught too:
 the member ``operator=`` binds the uninitialized object as its implicit
 object argument (see the next section).
@@ -962,12 +975,13 @@ it refers to no storage the analysis identifies.  Passing
 to a ``[[ref_to_uninit]]`` parameter is judged the same way and asserts
 nothing after the call.  A construction of an element at a constant index
 (``std::construct_at(&a[1], v)``, ``std::construct_at(p + 1, v)``)
-initializes that element alone (§4.6), so an unmarked binding of an array of
+initializes that element alone (§4.6), and so does a store of a built-in
+type to it (``a[1] = v``, ``p[1] = v``), so an unmarked binding of an array of
 at most 16 elements (``sink(a)``) is rejected while one of its elements is
 uninitialized, and the array is initialized whole once every element is: a
 marked binding of one of them (``a + 1``) or a construction at a variable
-index is then rejected.  Element
-accesses (``p[i]``, ``a[0]``) are never initialized by an element store, and
+index is then rejected.  A store at a variable index (``p[i] = v``)
+initializes no element the analysis follows, and
 a store through a conditional target (``(c ? p : q) = e``) initializes
 neither arm for the purpose of a later marked binding.  A lambda's or
 block's body is its own function: a store inside it initializes nothing for

@@ -3,7 +3,8 @@
 
 // std::init / uninit_write (paper §5.4-§5.6): a scalar store to a proper
 // subobject of a named [[uninit]] entity is banned delayed initialization --
-// only writing the whole named entity initializes it (paper §4.5), and only
+// only writing the whole named entity initializes it (paper §4.5), or, for an
+// element at a constant index, that element (paper §4.6), and only
 // whole-object construct_at could make a piecemeal-initialized object good.
 
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
@@ -80,14 +81,16 @@ struct SelfAgg {
   }
 };
 
-// Element stores of [[uninit]] arrays are the §5.5 random-access-init ban.
+// A scalar store to an element of an [[uninit]] array at a constant index
+// initializes that element; one at a variable index is the
+// random-access ban (§1.2, §1.3, §9.2).
 void test_element_store(int i) {
   [[uninit]] int a[2];
-  a[0] = 1; // expected-error {{writing an element of an '[[uninit]]' object does not initialize it under profile 'std::init'; initialize the whole object}}
+  a[0] = 1;
   a[i] = 1; // expected-error {{writing an element of an '[[uninit]]' object does not initialize it under profile 'std::init'; initialize the whole object}}
-  *a = 1;   // expected-error {{writing an element of an '[[uninit]]' object does not initialize it under profile 'std::init'; initialize the whole object}}
+  *a = 1;
   [[uninit]] int m2[2][2];
-  m2[1][0] = 1; // expected-error {{writing an element of an '[[uninit]]' object does not initialize it under profile 'std::init'; initialize the whole object}}
+  m2[1][0] = 1;
 }
 
 // An element store of a marked array *member* is trusted the same way.
@@ -136,9 +139,8 @@ void test_compound_and_incdec_stores() {
 // assignment below may read the value it wrote. A write to a proper
 // *subobject* below the marker initializes nothing (§5.4's piecemeal ban;
 // only whole-object construct_at could) and is rejected like the named
-// [[uninit]] twin above. An element store (p[3]) is accepted and initializes
-// nothing -- a documented gap against the paper's random-access ban
-// (ProfilesFrameworkInternals.rst, "Known Gaps (std::init)"). A compound
+// [[uninit]] twin above. An element store at a constant index (p[3])
+// initializes that element (§4.6). A compound
 // assignment through a still-uninitialized marker reads uninitialized memory
 // (full coverage in safety-profile-init-ref-to-uninit.cpp).
 [[ref_to_uninit]] int &get_uninit_ref();
@@ -146,7 +148,7 @@ void test_write_through_ref_to_uninit(int *p [[ref_to_uninit]],
                                       int &r [[ref_to_uninit]],
                                       Pair *ptr [[ref_to_uninit]]) {
   *p = 5;              // OK (and initializes p's pointee)
-  p[3] = 0;            // OK (initializes and invalidates nothing): the element-write gap
+  p[3] = 0;            // OK: initializes p[3]
   *p += 1;             // OK: the whole-*p store above initialized the pointee
   r = 5;               // OK
   ptr->x = 5;          // expected-error {{writing a member of uninitialized storage reached through a '[[ref_to_uninit]]' pointer or reference does not initialize it under profile 'std::init'; initialize the whole object ('construct_at()' for a class object)}}

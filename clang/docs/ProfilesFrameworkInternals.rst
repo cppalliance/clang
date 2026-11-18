@@ -1689,8 +1689,9 @@ member array tracked whole, or the referent of a marked pointer, reference,
 handle, pointer member, obligated parameter, or construction alias -- and
 enters in its storage's state.  One pre-pass (``collectElementDesignations``)
 creates them before the events are extracted: storage gets elements only
-when a lifecycle leaf, or an argument a call initializes, names a constant
-index of it, resolved statically to the leaf's own storage (an obligated
+when a lifecycle leaf, an argument a call initializes, or a built-in store
+of scalar type (``isInitializingStore``) names a constant index of it,
+resolved statically to the leaf's own storage (an obligated
 parameter's ``ParamReferent``), never through ``AliasClasses``; an index
 named through a marked pointer is named also of each array a binding of the
 body may seat it at, directly or through the pointers it copies, but not of
@@ -1743,8 +1744,16 @@ initializes ``*p`` but not ``a[i]``; a read, binding, or construction naming
 the referent whole is judged by the start object's elements
 (``leafElements``).  A construction at a constant index adds an event that
 reaches the elements it names alone (``DefAssignEvent::ElementsOnly``)
-beside its storage's own.  A known row's
-range (``rangeElements``) reaches an *interval* of elements when its end,
+beside its storage's own.  A built-in store of scalar type to one target,
+naming elements of its type whole at a constant index (``storesElements``),
+is that event alone, constructing nothing, through a marker too (``p[0]``
+is ``*p``): for a built-in type a write is an initialization
+(P4222R2 §4.6).  Its access site judges it no subobject write where each
+element it names has an element entity, and the write of a compound
+assignment or increment by those elements' state.  A store at a variable
+index through a marker may-writes the storage and every element; one into
+an ``[[uninit]]`` array the body owns is random access (below).  A known
+row's range (``rangeElements``) reaches an *interval* of elements when its end,
 count, or source length is a constant position of the storage its first
 position names -- counted in the range's value type, and through a marked
 handle from ``s.begin() + K`` -- every element from the first when its end is
@@ -1799,11 +1808,15 @@ variable index is: the paper bans random access to an uninitialized array
 and relegates selective initialization to suppressed code.  The referent the
 leaf resolves to there decides (``randomAccessArray``), so a marked pointer
 seated at the array is covered, while a marked parameter's referent, of
-unknown extent, and a lifecycle array are not.  Another variable index is no
-known position: it
-sets no element's bits, and the storage only ``PartConstructed`` -- for an
-array, or through a marked handle or reference, whose whole referent a
-later construction names -- which the judgment does not read.  A recognized
+unknown extent, and a lifecycle array are not.  A store at a variable index
+through a marker, which the parse-time check accepts by its form, is an
+access site of the pass judged by the same rule
+(``BindingLeaf::VariableIndex``, ``err_init_uninit_subobject_write``),
+except as a recognized counted loop's first statement.  Another variable
+index is no known position: it sets no element's bits, and the storage
+only ``PartConstructed`` -- for an array, or through a marked handle or
+reference, whose whole referent a later construction names -- which the
+judgment does not read.  A recognized
 counted loop's first statement (``appendLoopCredits``' ``LoopElements``) is
 judged once, as a construction from its pointer's start: the body reaches
 the storage only there, so the state that statement sees is the one the loop
@@ -1989,16 +2002,17 @@ Deliberate Strictnesses
 - A marked pointer's elements at a variable index are judged by their form:
   ``p[i]`` is rejected even after ``std::uninitialized_fill_n(p, n, v)``, as
   the pointer's extent is unknown -- ``*p``, ``std::now_init(p)``, or an
-  unmarked copy of the pointer reads it; only an element constructed at a
-  constant index (``p[2]`` after ``std::construct_at(p + 2, v)``) reads
-  initialized.  An element through a marked handle (``s[i]``, ``s.front()``)
-  is read initialized only after a construction of it at a constant index, a
-  credit of constant bounds that covers it, or a credit the analysis proves
-  covers the whole range: after a fill of a count that is not a constant or
-  ``s.size()`` (``std::uninitialized_fill_n(s.begin(), n, v)``), a read of
-  ``s[0]`` is rejected, and an element store or ``std::construct_at(&s[i])``
-  initializes nothing, so a fill of the whole range is the way to initialize
-  it.
+  unmarked copy of the pointer reads it; only an element constructed or
+  stored at a constant index (``p[2]`` after ``std::construct_at(p + 2, v)``
+  or ``p[2] = v``) reads initialized.  An element through a marked handle
+  (``s[i]``, ``s.front()``) is read initialized only after a construction of
+  it or a store to it at a constant index, a credit of constant bounds that
+  covers it, or a credit the analysis proves covers the whole range: after a
+  fill of a count that is not a constant or ``s.size()``
+  (``std::uninitialized_fill_n(s.begin(), n, v)``), a read of ``s[0]`` is
+  rejected, and a store or construction at a variable index (``s[i] = v``,
+  ``std::construct_at(&s[i])``) initializes nothing, so a fill of the whole
+  range is the way to initialize it.
 - An element with no element entity is judged as the storage without
   elements is: one past the caps (an array of more than 16 elements past the
   16 smallest constant indices the body names, a body past 256 elements), and
@@ -2043,12 +2057,12 @@ Deliberate Strictnesses
 - A class-type or array ``[[uninit]]`` member, and a member subobject holding
   tracked members, is initialized only whole -- ``std::construct_at``, the
   ``std::uninitialized_*`` family, a ``[[must_init]]`` or ``[[now_init]]``
-  call, ``memset``, ``memcpy``, ``memmove``, or a written mem-initializer: a
-  class's assignment (``m = Mid{1}`` in a constructor body) is a member call,
-  never an
-  initialization, and a member-wise or element store is a subobject write
-  (P4222R2 §4.6, §5.4, §5.5).  Outside its
-  constructor, its bindings, member calls, and destroys are judged from an
+  call, ``memset``, ``memcpy``, ``memmove``, or a written mem-initializer --
+  or, for an array, element by element at constant indices: a class's
+  assignment (``m = Mid{1}`` in a constructor body) is a member call, never
+  an initialization, and a member-wise store, or an element store at a
+  variable index, is a subobject write (P4222R2 §4.6, §5.4, §5.5).  Outside
+  its constructor, its bindings, member calls, and destroys are judged from an
   uninitialized start, like a scalar member's, because the constructor's
   initialization is not visible there (the P4222R2 §5 exposure analysis is not
   implemented).
@@ -2122,7 +2136,7 @@ Deliberate Strictnesses
   ``std::construct_at(p + i, v)`` with a stride of 2 or from 1, a body that
   names the parameter again or binds the index to a non-const reference
   (``std::construct_at(p + i, i)`` for a class element, whose constructor
-  could take it as one) -- initializes nothing (see the element write
+  could take it as one) -- initializes nothing (see the variable-index store
   entry under Missed Diagnostics), so it leaves the obligation unkept.  The
   remedies are a recognized loop, a ``std::uninitialized_*`` fill, ``memset``,
   or suppression.
@@ -2332,16 +2346,10 @@ Missed Diagnostics
   paths: after ``try { x = f(); } catch (...) {}`` a read of ``x`` is
   accepted although the handler path skips the assignment.  The flow engine
   considers them.
-- An element write through the marker (``p[3] = 0``) is accepted and never
-  credited -- a gap against the paper's random-access ban (P4222R2 §1.3,
-  §9.2); no read is legalized by it.  The asymmetry with ``[[uninit]] int
-  a[2]; a[0] = 1;`` -- rejected under the same paper rule -- follows the
-  paper's own span example (P4222R2 §4.6), which accepts the constant-index
-  element initialization and flags only reliance on the partial state.
-  Rejecting the element write too would turn every typed raw-buffer fill
-  loop through a marked pointer into a hard error, with range algorithms,
-  ``construct_at``, or suppression as the only remedies (``std::byte``
-  buffers excepted, P4222R2 §4.6).
+- A store at a variable index through a marker (``p[i] = 0``) initializes
+  no element the analysis can follow: it is accepted where the marker does
+  not refer to an ``[[uninit]]`` array the body owns, and may have written
+  any element, so no read is legalized by it (P4222R2 §4.6).
 - A marker added to a declaration after a function's definition does not
   obligate that definition, judged when its body ended; calls of the later
   declaration are credited all the same.  Likewise an override need not repeat
@@ -2372,6 +2380,12 @@ Missed Diagnostics
   -- past the element caps, or of storage the leaf's static resolution does
   not name -- is judged by its storage, so a second construction of such an
   element past the first is not detected.
+- A store to an element at a constant index sets no construction bit, and
+  leaves its storage's own state as it was, so a construction or marked
+  binding that names the array whole is judged without it: after
+  ``a[0] = 1;``, ``std::uninitialized_fill(a, a + 4, 0)`` initializes
+  ``a[0]`` a second time, accepted, as is ``int *p [[ref_to_uninit]] = a;``
+  (P4222R2 §4.3, §4.6).
 - A construction or destroy through a pointer bound past an array's start
   (``int *p [[ref_to_uninit]] = a + 1;``) and one of the same element by its
   name are not judged against each other, as the pointer has a referent of

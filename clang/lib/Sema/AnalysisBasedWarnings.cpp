@@ -3652,7 +3652,7 @@ struct BindingLeaf {
   /// other than its start object (TrackedStorage::Resolution::PointerElement):
   /// of its form's State unless its elements are initialized.
   bool PointerElement = false;
-  /// A read's or binding's leaf naming elements at a constant index
+  /// A read's, store's, or binding's leaf naming elements at a constant index
   /// (TrackedStorage::Resolution::ElementIndex): where each of the ElementSpan
   /// elements from ElementIndex has an Element entity, judged by their state
   /// -- through a marker, where they are initialized (leafState) -- and, for a
@@ -3662,7 +3662,8 @@ struct BindingLeaf {
   /// A marked target's leaf naming an element at an index the analysis does
   /// not resolve (TrackedStorage::Resolution::VariableIndex): rejected where a
   /// construction at a known position may have reached the storage
-  /// (judgeBindingSite).
+  /// (judgeBindingSite). A store site's leaf storing through a marker at such
+  /// an index: rejected where it is random access (judgeAccessSite).
   bool VariableIndex = false;
   /// A marked target's leaf a construction names elements of: the elements
   /// [first, second) of Entity's referent a range covers (rangeElements), or,
@@ -4271,13 +4272,14 @@ static LeafState leafState(const BindingLeaf &L, const FlowState &St,
   return S;
 }
 
-/// The err_init_element_random_access select of the binding leaf \p L under
-/// \p St when it names, at an index the analysis does not resolve, an element
-/// of an [[uninit]] array the body owns -- a local array or std::array, or a
-/// member array in a constructor body, where its reads are tracked
-/// (TrackedEntity::TrackReads), also through a marked pointer seated at it --
-/// that is not initialized on every path; none otherwise, as for a lifecycle
-/// array or a marked parameter's referent (P4222R2 §1.2, §1.3, §9.2).
+/// The err_init_element_random_access select of the binding or store leaf \p L
+/// under \p St when it names, at an index the analysis does not resolve, an
+/// element of an [[uninit]] array the body owns -- a local array or
+/// std::array, or a member array in a constructor body, where its reads are
+/// tracked (TrackedEntity::TrackReads), also through a marked pointer seated
+/// at it -- that is not initialized on every path; none otherwise, as for a
+/// lifecycle array or a marked parameter's referent
+/// (P4222R2 §1.2, §1.3, §9.2).
 static std::optional<unsigned>
 randomAccessArray(const BindingLeaf &L, const FlowState &St,
                   const TrackedStorage &Storage) {
@@ -4670,12 +4672,20 @@ static void judgeDestroySite(const DestroySite &Site, const FlowState &St,
 /// path (P4222R2 §1.3: every path must initialize it), a form-classified leaf
 /// affirmatively or as a Mixed combination (P4222R2 §4.9) -- exactly as the
 /// recognizers' combination of conditional arms fires on any uninitialized
-/// arm.
+/// arm. A store's leaf at an index the analysis does not resolve
+/// (BindingLeaf::VariableIndex) fires where it is random access
+/// (randomAccessArray; P4222R2 §1.2, §1.3, §9.2).
 static void judgeAccessSite(const AccessSite &Site, bool IsWrite,
                             const FlowState &St, const TrackedStorage &Storage,
                             SmallVectorImpl<PendingViolation> &Out) {
   bool Fires = false;
   for (const BindingLeaf &L : Site.Leaves) {
+    // A store at an index the analysis does not resolve into an [[uninit]]
+    // array the body owns is random access to it.
+    if (L.VariableIndex) {
+      Fires |= IsWrite && randomAccessArray(L, St, Storage).has_value();
+      continue;
+    }
     if (!L.WholeIf.isNull()) {
       std::optional<unsigned> R = referent(*L.Entity, St, Storage);
       if (!R || *R == *L.Entity ||
@@ -7504,6 +7514,34 @@ static const DeclRefExpr *argumentBaseRef(const Expr *E) {
   return nullptr;
 }
 
+/// True if \p St is a built-in assignment of scalar type whose target has one
+/// leaf (SemaProfiles::forEachTargetLeaf), no conditional: a store that
+/// initializes what it names, an element at a constant index included
+/// (P4222R2 §4.6).
+static bool isInitializingStore(const Stmt *St) {
+  const auto *BO = dyn_cast_or_null<BinaryOperator>(St);
+  if (!BO || BO->getOpcode() != BO_Assign ||
+      !BO->getLHS()->getType()->isScalarType())
+    return false;
+  unsigned Leaves = 0;
+  SemaProfiles::forEachTargetLeaf(
+      BO->getLHS(), [&](const SemaProfiles::ShapeLeaf &) { ++Leaves; });
+  return Leaves == 1;
+}
+
+/// True if an initializing store (isInitializingStore) of type \p T to the
+/// leaf resolved as \p R initializes the elements \p R names at a constant
+/// index: it names them whole, and \p T covers their type (designationCovers)
+/// -- a store of another type writes part of one.
+static bool storesElements(const TrackedStorage &Storage, QualType T,
+                           const TrackedStorage::Resolution &R) {
+  return R.Entity && R.ElementIndex && R.ElementExact &&
+         designationCovers(Storage.Ctx, T,
+                           SemaProfiles::designationBaseElement(
+                               Storage.Entities[*R.Entity].Type),
+                           /*RawExempt=*/false);
+}
+
 /// Recover the per-block std::init events of \p cfg over \p Storage: the one
 /// extraction loop of the engine. Every store arm resolves through
 /// TrackedStorage::resolve and distributes a comma, conditional, or GNU ?:
@@ -8059,9 +8097,12 @@ static void extractStdInitEvents(
     // A store to \p G: one Write (or ReadWrite) when every leaf names the
     // same whole entity; otherwise the chosen arm is unknown, so each named
     // whole entity is may-written and a compound store reads each leaf. A
-    // store below a whole entity (a subobject) initializes nothing. Every
-    // marked pointer a leaf names as its object is reseated to what
-    // \p ReseatSource -- the assigned value; null for an increment or a
+    // store below a whole entity (a subobject) initializes nothing, but an
+    // initializing store (isInitializingStore) names an element as a read
+    // does: p[0] is *p, elements at a constant index are written alone, and
+    // through a marker an index the analysis does not resolve may be any
+    // element. Every marked pointer a leaf names as its object is reseated to
+    // what \p ReseatSource -- the assigned value; null for an increment or a
     // compound assignment -- refers to; a target naming several pointers, or
     // a marked pointer on only some of its arms, leaves each referent
     // unidentified (no binding is judged for such a target:
@@ -8071,6 +8112,30 @@ static void extractStdInitEvents(
       // The store designates its target's type.
       QualType Designated = G->getType();
       CollectLeaves(G, Designated);
+      if (isInitializingStore(At)) {
+        TrackedStorage::Resolution R;
+        SemaProfiles::forEachTargetLeaf(
+            G, [&](const SemaProfiles::ShapeLeaf &Leaf) {
+              R = Storage.resolve(Leaf, Designated, /*RawExempt=*/false,
+                                  /*Pointee=*/false, /*Elements=*/true);
+            });
+        if (R.Entity && !R.Subobject) {
+          Leaves.front() = R;
+        } else if (storesElements(Storage, Designated, R)) {
+          DefAssignEvent Ev{DefAssignEventKind::Write, *R.Entity, At};
+          Ev.Designated = Designated;
+          Ev.Pos = EventPos::Interval;
+          Ev.Lo = *R.ElementIndex;
+          Ev.Hi = *R.ElementIndex + R.ElementSpan;
+          Ev.ElementsOnly = true;
+          BlockEvents.push_back(Ev);
+        } else if (R.Entity && R.VariableIndex &&
+                   (R.PointerElement || R.Element)) {
+          DefAssignEvent Ev{DefAssignEventKind::MayWrite, *R.Entity, At};
+          Ev.Pos = EventPos::Variable;
+          BlockEvents.push_back(Ev);
+        }
+      }
       std::optional<unsigned> Same;
       bool AllSame = !Leaves.empty();
       for (const TrackedStorage::Resolution &R : Leaves) {
@@ -8449,9 +8514,12 @@ static void extractStdInitEvents(
     // A read through (\p IsWrite false) or a store below tracked storage,
     // with the parse-time check's location (the glvalue for a read, the
     // operator for a store): a site when a leaf is flow-tracked (the
-    // parse-time checks judged every other access). A std::byte access is
-    // exempt (P4222R2 §4.6). A \p WholeRead (__builtin_bit_cast) reads a
-    // whole [[uninit]] local as it reads a subobject of one.
+    // parse-time checks judged every other access), or a store through a
+    // marker at an index the analysis does not resolve outside a recognized
+    // loop's first statement, judged against the array the marker refers to
+    // (randomAccessArray). A std::byte access is exempt (P4222R2 §4.6). A
+    // \p WholeRead (__builtin_bit_cast) reads a whole [[uninit]] local as it
+    // reads a subobject of one.
     auto AppendAccess = [&](bool IsWrite, const Expr *G, QualType ValueTy,
                             SourceLocation Loc, const Expr *At,
                             bool WholeRead = false) {
@@ -8461,7 +8529,8 @@ static void extractStdInitEvents(
       AccessSite Site;
       Site.Loc = Loc;
       bool AnyTracked = false, AnyPointee = false, AnyUninitObject = false,
-           AnyCurrentObject = false;
+           AnyCurrentObject = false, AnyRandomAccess = false;
+      bool Initializes = IsWrite && isInitializingStore(At);
       // The leaves classified by form, which the parse-time check judged
       // unless a leaf is flow-tracked.
       SmallVector<unsigned, 2> FormLeaves;
@@ -8519,9 +8588,21 @@ static void extractStdInitEvents(
               TrackedStorage::Resolution R = Storage.resolveFlowLeaf(
                   Leaf, /*AsPointerValue=*/false, Designated,
                   /*RawExempt=*/false, /*Elements=*/!IsWrite);
-              if (!IsWrite) {
-                L.ElementIndex = R.ElementIndex;
-                L.ElementSpan = R.ElementSpan;
+              L.ElementIndex = R.ElementIndex;
+              L.ElementSpan = R.ElementSpan;
+              // An initializing store of elements at a constant index that
+              // each have an Element entity is their initialization.
+              if (Initializes && storesElements(Storage, Designated, R) &&
+                  llvm::all_of(
+                      llvm::seq(*R.ElementIndex,
+                                *R.ElementIndex + R.ElementSpan),
+                      [&](uint32_t I) {
+                        return Storage.elementEntity(*R.Entity, I).has_value();
+                      })) {
+                L = BindingLeaf();
+                L.State = LeafState::Initialized;
+                Site.Leaves.push_back(L);
+                return;
               }
               if (R.Element || R.PointerElement) {
                 L.Entity = R.Entity;
@@ -8570,6 +8651,20 @@ static void extractStdInitEvents(
               }
               noteUnresolvedFlowLeaf(UnresolvedLeaves, Leaf.E);
             }
+            // A store through a marker at an index the analysis does not
+            // resolve, which the parse-time check accepts by form.
+            if (IsWrite && !LoopElements.count(G->IgnoreParens())) {
+              TrackedStorage::Resolution R =
+                  Storage.resolveElementLeaf(Leaf, /*AsPointerValue=*/false);
+              if (R.Entity && R.VariableIndex &&
+                  (R.PointerElement || R.Element)) {
+                L.Entity = R.Entity;
+                L.VariableIndex = true;
+                AnyRandomAccess = AnyPointee = true;
+                Site.Leaves.push_back(L);
+                return;
+              }
+            }
             L.State = formState(S.Profiles().classifyInitAccessLeaf(
                 Leaf,
                 IsWrite ? SemaProfiles::InitAccessKind::Write
@@ -8578,7 +8673,7 @@ static void extractStdInitEvents(
             FormLeaves.push_back(Site.Leaves.size());
             Site.Leaves.push_back(L);
           });
-      if (!AnyTracked && !AnyCurrentObject)
+      if (!AnyTracked && !AnyCurrentObject && !AnyRandomAccess)
         return;
       if (!AnyTracked)
         for (unsigned I : FormLeaves)
@@ -9771,7 +9866,8 @@ struct LifecycleNames {
 /// each argument bound to a parameter the call initializes. \p OnRange, if
 /// given, is called on each such argument bound to a known row's role
 /// parameter whose range has an end, a count, or a source, or to a byte
-/// writer's destination (isByteWriterCall).
+/// writer's destination (isByteWriterCall); \p OnStore on the target leaf of
+/// each initializing store (isInitializingStore).
 static void forEachLifecycleLeaf(
     Sema &S, const Decl *D,
     llvm::function_ref<void(const SemaProfiles::ShapeLeaf &,
@@ -9781,7 +9877,9 @@ static void forEachLifecycleLeaf(
     llvm::function_ref<void(const Expr *CallLike,
                             const SemaProfiles::CalleeLifecycleRoles &,
                             const ParmVarDecl *, const Expr *Arg)>
-        OnRange = nullptr) {
+        OnRange = nullptr,
+    llvm::function_ref<void(const SemaProfiles::ShapeLeaf &)> OnStore =
+        nullptr) {
   using HandleLeaf = SemaProfiles::HandleLeaf;
   // Check the leaves the handle walk reaches from \p Src: a Range-mode leaf
   // when taken by reference (\p ByReference; an object rather than a range
@@ -9944,6 +10042,8 @@ static void forEachLifecycleLeaf(
           SemaProfiles::resolveAssignTargetMarking(BO->getLHS())
               .value_or(false))
         Leaves(BO->getRHS(), BO->getLHS()->getType());
+      if (OnStore && isInitializingStore(BO))
+        SemaProfiles::forEachTargetLeaf(BO->getLHS(), OnStore);
     } else if (const auto *ILE = dyn_cast<InitListExpr>(St)) {
       if (!ILE->isTransparent())
         Aggregate(ILE->getType(), ILE->inits(),
@@ -9996,14 +10096,14 @@ static constexpr unsigned MaxElementsPerBody = 256;
 /// each storage entity -- an [[uninit]] local, a constructor's member tracked
 /// whole, the referent of a marked pointer, reference, handle, or pointer
 /// member, an obligated parameter's referent, or a construction alias's --
-/// that a lifecycle leaf (forEachLifecycleLeaf, credits included) names at a
-/// constant index, or a range of constant bounds covers (rangeElements),
-/// resolved statically to the leaf's own storage (elementStorage) and,
-/// through a marked pointer, to each array a binding of the body may seat it
-/// at (TrackedStorage::seatOf): every element of storage of known extent up
-/// to MaxElementsPerStorage (dense), else the constant indices any leaf of
-/// the body names there, smallest first (sparse); at most MaxElementsPerBody,
-/// in harvest order.
+/// that a lifecycle leaf (forEachLifecycleLeaf, credits included) or an
+/// initializing store (isInitializingStore) names at a constant index, or a
+/// range of constant bounds covers (rangeElements), resolved statically to the
+/// leaf's own storage (elementStorage) and, through a marked pointer, to each
+/// array a binding of the body may seat it at (TrackedStorage::seatOf): every
+/// element of storage of known extent up to MaxElementsPerStorage (dense), else
+/// the constant indices any leaf of the body names there, smallest first
+/// (sparse); at most MaxElementsPerBody, in harvest order.
 static void collectElementDesignations(Sema &S, const Decl *D,
                                        TrackedStorage &Storage) {
   // The constant indices named of each storage entity; past the gate, of
@@ -10145,6 +10245,13 @@ static void collectElementDesignations(Sema &S, const Decl *D,
             E->Hi - E->Lo <= MaxElementsPerStorage)
           for (uint32_t I = E->Lo; I != E->Hi; ++I)
             Indices.push_back(I);
+      },
+      // A store naming an element at a constant index names its index.
+      [&](const SemaProfiles::ShapeLeaf &Leaf) {
+        TrackedStorage::Resolution R =
+            Storage.resolveElementLeaf(Leaf, /*AsPointerValue=*/false);
+        if (storesElements(Storage, Leaf.E->getType(), R))
+          Note(R, /*Gate=*/true);
       });
   if (Named.empty())
     return;

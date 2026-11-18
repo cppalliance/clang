@@ -247,7 +247,7 @@ void b4_credit_after() { Der d [[uninit]]; std::construct_at(&d); std::construct
 void b4_destroy_after() { Der d [[uninit]]; std::construct_at(&d); std::destroy_at(&(d.Base::b)); }
 // e1, element: a[1]
 int e1_read_before() { int a [[uninit]] [4]; return a[1]; } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void e1_store_before() { int a [[uninit]] [4]; a[1] = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void e1_store_before() { int a [[uninit]] [4]; a[1] = 1; }
 void e1_bind_before() { int a [[uninit]] [4]; int *q_ = &(a[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e1_credit_before() { int a [[uninit]] [4]; std::construct_at(&(a[1]), 1); }
 void e1_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(a[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -258,7 +258,7 @@ void e1_credit_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4,
 void e1_destroy_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::destroy_at(&(a[1])); }
 // e2, element: 1[a]
 int e2_read_before() { int a [[uninit]] [4]; return 1[a]; } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void e2_store_before() { int a [[uninit]] [4]; 1[a] = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void e2_store_before() { int a [[uninit]] [4]; 1[a] = 1; }
 void e2_bind_before() { int a [[uninit]] [4]; int *q_ = &(1[a]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e2_credit_before() { int a [[uninit]] [4]; std::construct_at(&(1[a]), 1); }
 void e2_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(1[a])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -291,7 +291,7 @@ void e4_credit_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 
 void e4_destroy_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); std::destroy_at(&(p[0])); }
 // e5, element: *(a + 1)
 int e5_read_before() { int a [[uninit]] [4]; return *(a + 1); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void e5_store_before() { int a [[uninit]] [4]; *(a + 1) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void e5_store_before() { int a [[uninit]] [4]; *(a + 1) = 1; }
 void e5_bind_before() { int a [[uninit]] [4]; int *q_ = &(*(a + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e5_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*(a + 1)), 1); }
 void e5_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*(a + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -302,7 +302,7 @@ void e5_credit_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4,
 void e5_destroy_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::destroy_at(&(*(a + 1))); }
 // e6, element: *(1 + a)
 int e6_read_before() { int a [[uninit]] [4]; return *(1 + a); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void e6_store_before() { int a [[uninit]] [4]; *(1 + a) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void e6_store_before() { int a [[uninit]] [4]; *(1 + a) = 1; }
 void e6_bind_before() { int a [[uninit]] [4]; int *q_ = &(*(1 + a)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e6_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*(1 + a)), 1); }
 void e6_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*(1 + a))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -346,7 +346,7 @@ void e9_credit_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 
 void e9_destroy_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); std::destroy_at(&(*(p + 0))); }
 // e10, element: *(a + 0)
 int e10_read_before() { int a [[uninit]] [4]; return *(a + 0); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void e10_store_before() { int a [[uninit]] [4]; *(a + 0) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void e10_store_before() { int a [[uninit]] [4]; *(a + 0) = 1; }
 void e10_bind_before() { int a [[uninit]] [4]; int *q_ = &(*(a + 0)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void e10_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*(a + 0)), 1); }
 void e10_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*(a + 0))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -368,7 +368,7 @@ void d1_credit_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 
 void d1_destroy_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); std::destroy_at(&(*p)); }
 // d2, deref: *a
 int d2_read_before() { int a [[uninit]] [4]; return *a; } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void d2_store_before() { int a [[uninit]] [4]; *a = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void d2_store_before() { int a [[uninit]] [4]; *a = 1; }
 void d2_bind_before() { int a [[uninit]] [4]; int *q_ = &(*a); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void d2_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*a), 1); }
 void d2_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*a)); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -390,7 +390,7 @@ void d3_credit_after(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_
 void d3_destroy_after(std::unique_ptr<int> u [[ref_to_uninit]]) { std::construct_at(u.get(), 0); std::destroy_at(&(*u)); } // expected-error {{storage already destroyed is destroyed again by its scope-exit destructor}} expected-note {{'u' is destroyed at the end of its scope}}
 // a1, address-of: *&a[1]
 int a1_read_before() { int a [[uninit]] [4]; return *&a[1]; } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void a1_store_before() { int a [[uninit]] [4]; *&a[1] = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void a1_store_before() { int a [[uninit]] [4]; *&a[1] = 1; }
 void a1_bind_before() { int a [[uninit]] [4]; int *q_ = &(*&a[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void a1_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*&a[1]), 1); }
 void a1_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*&a[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -481,7 +481,7 @@ void i1_credit_after() { Agg g [[uninit]]; std::construct_at(&g); std::construct
 void i1_destroy_after() { Agg g [[uninit]]; std::construct_at(&g); std::destroy_at(&(*std::addressof(g.x))); }
 // i2, identity call: *std::addressof(a[1])
 int i2_read_before() { int a [[uninit]] [4]; return *std::addressof(a[1]); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void i2_store_before() { int a [[uninit]] [4]; *std::addressof(a[1]) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void i2_store_before() { int a [[uninit]] [4]; *std::addressof(a[1]) = 1; }
 void i2_bind_before() { int a [[uninit]] [4]; int *q_ = &(*std::addressof(a[1])); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void i2_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*std::addressof(a[1])), 1); }
 void i2_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*std::addressof(a[1]))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -502,7 +502,7 @@ int i4_read_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 
 void i4_bind_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); const int *q_ = &(std::as_const(*p)); (void)q_; }
 // v1, derive: *std::begin(a)
 int v1_read_before() { int a [[uninit]] [4]; return *std::begin(a); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void v1_store_before() { int a [[uninit]] [4]; *std::begin(a) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void v1_store_before() { int a [[uninit]] [4]; *std::begin(a) = 1; }
 void v1_bind_before() { int a [[uninit]] [4]; int *q_ = &(*std::begin(a)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void v1_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*std::begin(a)), 1); }
 void v1_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*std::begin(a))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -513,7 +513,7 @@ void v1_credit_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4,
 void v1_destroy_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::destroy_at(&(*std::begin(a))); }
 // v2, derive: std::begin(a)[1]
 int v2_read_before() { int a [[uninit]] [4]; return std::begin(a)[1]; } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void v2_store_before() { int a [[uninit]] [4]; std::begin(a)[1] = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void v2_store_before() { int a [[uninit]] [4]; std::begin(a)[1] = 1; }
 void v2_bind_before() { int a [[uninit]] [4]; int *q_ = &(std::begin(a)[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void v2_credit_before() { int a [[uninit]] [4]; std::construct_at(&(std::begin(a)[1]), 1); }
 void v2_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(std::begin(a)[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -524,7 +524,7 @@ void v2_credit_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4,
 void v2_destroy_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::destroy_at(&(std::begin(a)[1])); }
 // v3, derive: *std::data(a)
 int v3_read_before() { int a [[uninit]] [4]; return *std::data(a); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void v3_store_before() { int a [[uninit]] [4]; *std::data(a) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void v3_store_before() { int a [[uninit]] [4]; *std::data(a) = 1; }
 void v3_bind_before() { int a [[uninit]] [4]; int *q_ = &(*std::data(a)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void v3_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*std::data(a)), 1); }
 void v3_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*std::data(a))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -535,7 +535,7 @@ void v3_credit_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4,
 void v3_destroy_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::destroy_at(&(*std::data(a))); }
 // v4, derive: *std::next(std::begin(a))
 int v4_read_before() { int a [[uninit]] [4]; return *std::next(std::begin(a)); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void v4_store_before() { int a [[uninit]] [4]; *std::next(std::begin(a)) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void v4_store_before() { int a [[uninit]] [4]; *std::next(std::begin(a)) = 1; }
 void v4_bind_before() { int a [[uninit]] [4]; int *q_ = &(*std::next(std::begin(a))); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void v4_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*std::next(std::begin(a))), 1); }
 void v4_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*std::next(std::begin(a)))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -546,7 +546,7 @@ void v4_credit_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4,
 void v4_destroy_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::destroy_at(&(*std::next(std::begin(a)))); }
 // v5, derive: *(std::begin(a) + 1)
 int v5_read_before() { int a [[uninit]] [4]; return *(std::begin(a) + 1); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void v5_store_before() { int a [[uninit]] [4]; *(std::begin(a) + 1) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void v5_store_before() { int a [[uninit]] [4]; *(std::begin(a) + 1) = 1; }
 void v5_bind_before() { int a [[uninit]] [4]; int *q_ = &(*(std::begin(a) + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void v5_credit_before() { int a [[uninit]] [4]; std::construct_at(&(*(std::begin(a) + 1)), 1); }
 void v5_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&(*(std::begin(a) + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -722,7 +722,7 @@ void t3_credit_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fi
 void t3_destroy_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); std::destroy_at(&(*std::span<int>(s.data(), 1).data())); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
 // r1, std::array member: r[1]
 int r1_read_before() { std::array<int, 4> r [[uninit]]; return r[1]; } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void r1_store_before() { std::array<int, 4> r [[uninit]]; r[1] = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void r1_store_before() { std::array<int, 4> r [[uninit]]; r[1] = 1; }
 void r1_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = &(r[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void r1_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(&(r[1]), 1); }
 void r1_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(&(r[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -733,7 +733,7 @@ void r1_credit_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fil
 void r1_destroy_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fill(r.begin(), r.end(), 0); std::destroy_at(&(r[1])); }
 // r2, std::array member: *r.data()
 int r2_read_before() { std::array<int, 4> r [[uninit]]; return *r.data(); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void r2_store_before() { std::array<int, 4> r [[uninit]]; *r.data() = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void r2_store_before() { std::array<int, 4> r [[uninit]]; *r.data() = 1; }
 void r2_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = &(*r.data()); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void r2_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(&(*r.data()), 1); }
 void r2_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(&(*r.data())); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -744,7 +744,7 @@ void r2_credit_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fil
 void r2_destroy_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fill(r.begin(), r.end(), 0); std::destroy_at(&(*r.data())); }
 // r3, std::array member: *r.begin()
 int r3_read_before() { std::array<int, 4> r [[uninit]]; return *r.begin(); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void r3_store_before() { std::array<int, 4> r [[uninit]]; *r.begin() = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void r3_store_before() { std::array<int, 4> r [[uninit]]; *r.begin() = 1; }
 void r3_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = &(*r.begin()); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void r3_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(&(*r.begin()), 1); }
 void r3_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(&(*r.begin())); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -755,7 +755,7 @@ void r3_credit_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fil
 void r3_destroy_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fill(r.begin(), r.end(), 0); std::destroy_at(&(*r.begin())); }
 // r4, std::array member: r.data()[1]
 int r4_read_before() { std::array<int, 4> r [[uninit]]; return r.data()[1]; } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void r4_store_before() { std::array<int, 4> r [[uninit]]; r.data()[1] = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void r4_store_before() { std::array<int, 4> r [[uninit]]; r.data()[1] = 1; }
 void r4_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = &(r.data()[1]); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void r4_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(&(r.data()[1]), 1); }
 void r4_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(&(r.data()[1])); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -766,7 +766,7 @@ void r4_credit_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fil
 void r4_destroy_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fill(r.begin(), r.end(), 0); std::destroy_at(&(r.data()[1])); }
 // r5, std::array member: *(r.data() + 1)
 int r5_read_before() { std::array<int, 4> r [[uninit]]; return *(r.data() + 1); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void r5_store_before() { std::array<int, 4> r [[uninit]]; *(r.data() + 1) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void r5_store_before() { std::array<int, 4> r [[uninit]]; *(r.data() + 1) = 1; }
 void r5_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = &(*(r.data() + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void r5_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(&(*(r.data() + 1)), 1); }
 void r5_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(&(*(r.data() + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -777,7 +777,7 @@ void r5_credit_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fil
 void r5_destroy_after() { std::array<int, 4> r [[uninit]]; std::uninitialized_fill(r.begin(), r.end(), 0); std::destroy_at(&(*(r.data() + 1))); }
 // r6, std::array member: *(r.begin() + 1)
 int r6_read_before() { std::array<int, 4> r [[uninit]]; return *(r.begin() + 1); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void r6_store_before() { std::array<int, 4> r [[uninit]]; *(r.begin() + 1) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void r6_store_before() { std::array<int, 4> r [[uninit]]; *(r.begin() + 1) = 1; }
 void r6_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = &(*(r.begin() + 1)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void r6_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(&(*(r.begin() + 1)), 1); }
 void r6_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(&(*(r.begin() + 1))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -887,7 +887,7 @@ void z2_credit_after(bool c, int *r [[ref_to_uninit]], int *r1 [[ref_to_uninit]]
 void z2_destroy_after(bool c, int *r [[ref_to_uninit]], int *r1 [[ref_to_uninit]], int *r2 [[ref_to_uninit]]) { std::construct_at(r1, 0); std::construct_at(r2, 0); (c ? r1 : r2) = r; std::destroy_at(&(*r1)); }
 // w1, pointer arithmetic: a + 1
 int w1_read_before() { int a [[uninit]] [4]; return *(a + 1); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void w1_store_before() { int a [[uninit]] [4]; *(a + 1) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void w1_store_before() { int a [[uninit]] [4]; *(a + 1) = 1; }
 void w1_bind_before() { int a [[uninit]] [4]; int *q_ = a + 1; (void)q_; }
 void w1_credit_before() { int a [[uninit]] [4]; std::construct_at(a + 1, 1); }
 void w1_destroy_before() { int a [[uninit]] [4]; std::destroy_at(a + 1); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -898,7 +898,7 @@ void w1_credit_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4,
 void w1_destroy_after() { int a [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::destroy_at(a + 1); }
 // w2, pointer arithmetic: 1 + a
 int w2_read_before() { int a [[uninit]] [4]; return *(1 + a); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void w2_store_before() { int a [[uninit]] [4]; *(1 + a) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void w2_store_before() { int a [[uninit]] [4]; *(1 + a) = 1; }
 void w2_bind_before() { int a [[uninit]] [4]; int *q_ = 1 + a; (void)q_; }
 void w2_credit_before() { int a [[uninit]] [4]; std::construct_at(1 + a, 1); }
 void w2_destroy_before() { int a [[uninit]] [4]; std::destroy_at(1 + a); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -920,7 +920,7 @@ void w3_credit_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 
 void w3_destroy_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); std::destroy_at(p + 1); }
 // w4, pointer arithmetic: std::begin(a) + 1
 int w4_read_before() { int a [[uninit]] [4]; return *(std::begin(a) + 1); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void w4_store_before() { int a [[uninit]] [4]; *(std::begin(a) + 1) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void w4_store_before() { int a [[uninit]] [4]; *(std::begin(a) + 1) = 1; }
 void w4_bind_before() { int a [[uninit]] [4]; int *q_ = std::begin(a) + 1; (void)q_; }
 void w4_credit_before() { int a [[uninit]] [4]; std::construct_at(std::begin(a) + 1, 1); }
 void w4_destroy_before() { int a [[uninit]] [4]; std::destroy_at(std::begin(a) + 1); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -942,7 +942,7 @@ void w5_credit_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fi
 void w5_destroy_after(std::span<int> s [[ref_to_uninit]]) { std::uninitialized_fill(s.begin(), s.end(), 0); std::destroy_at(s.data() + 1); }
 // w6, pointer arithmetic: r.data() + 1
 int w6_read_before() { std::array<int, 4> r [[uninit]]; return *(r.data() + 1); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void w6_store_before() { std::array<int, 4> r [[uninit]]; *(r.data() + 1) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void w6_store_before() { std::array<int, 4> r [[uninit]]; *(r.data() + 1) = 1; }
 void w6_bind_before() { std::array<int, 4> r [[uninit]]; int *q_ = r.data() + 1; (void)q_; }
 void w6_credit_before() { std::array<int, 4> r [[uninit]]; std::construct_at(r.data() + 1, 1); }
 void w6_destroy_before() { std::array<int, 4> r [[uninit]]; std::destroy_at(r.data() + 1); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -964,7 +964,7 @@ void w7_credit_after(bool c) { int a [[uninit]] [4]; int b [[uninit]] [4]; std::
 void w7_destroy_after(bool c) { int a [[uninit]] [4]; int b [[uninit]] [4]; std::uninitialized_fill(a, a + 4, 0); std::uninitialized_fill(b, b + 4, 0); std::destroy_at((c ? a : b) + 1); }
 // w8, element address: &a[1]
 int w8_read_before() { int a [[uninit]] [4]; return *(&a[1]); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void w8_store_before() { int a [[uninit]] [4]; *(&a[1]) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void w8_store_before() { int a [[uninit]] [4]; *(&a[1]) = 1; }
 void w8_bind_before() { int a [[uninit]] [4]; int *q_ = &a[1]; (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void w8_credit_before() { int a [[uninit]] [4]; std::construct_at(&a[1], 1); }
 void w8_destroy_before() { int a [[uninit]] [4]; std::destroy_at(&a[1]); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
@@ -986,7 +986,7 @@ void w9_credit_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 
 void w9_destroy_after(int *p [[ref_to_uninit]]) { std::uninitialized_fill(p, p + 4, 0); std::destroy_at(&p[1]); }
 // w10, derive: std::next(std::begin(a))
 int w10_read_before() { int a [[uninit]] [4]; return *(std::next(std::begin(a))); } // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
-void w10_store_before() { int a [[uninit]] [4]; *(std::next(std::begin(a))) = 1; } // expected-error {{writing an element of an '[[uninit]]' object does not initialize it}}
+void w10_store_before() { int a [[uninit]] [4]; *(std::next(std::begin(a))) = 1; }
 void w10_bind_before() { int a [[uninit]] [4]; int *q_ = std::next(std::begin(a)); (void)q_; } // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
 void w10_credit_before() { int a [[uninit]] [4]; std::construct_at(std::next(std::begin(a)), 1); }
 void w10_destroy_before() { int a [[uninit]] [4]; std::destroy_at(std::next(std::begin(a))); } // expected-error {{uninitialized storage is destroyed by a '[[now_uninit]]' function}}
