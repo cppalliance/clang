@@ -1750,10 +1750,15 @@ position names -- counted in the range's value type, and through a marked
 handle from ``s.begin() + K`` -- every element from the first when its end is
 that storage's own end, and possibly every element from the first otherwise.
 A credit of an interval writes, and a construction constructs, the elements
-it covers; the storage's own event is unchanged, but an interval from the
-start to an owned array's extent (``&a[0], &a[0] + 4``) writes it whole.
-Such a range names its storage for the pre-pass, and an interval of at most
-16 elements its indices.  An element-assigning row over a shorter interval
+it covers; an interval from the start to an owned array's extent
+(``&a[0], &a[0] + 4``) writes the array whole, and a shorter one whose
+elements each have an element entity writes it in part (``MayWrite``, and
+``RangePart``, P4222R2 §1.1, §4.4), as a pointer seated at the array does,
+while any other leaves the storage's own event unchanged.  A byte writer's
+constant count of whole elements is such an interval from the storage's
+start over storage of known extent, and a whole write elsewhere.  Such a
+range names its storage for the pre-pass, and an interval of at most 16
+elements its indices.  An element-assigning row over a shorter interval
 whose every element has an element entity credits those elements alone.  A
 construction over an interval whose every element has an element entity
 (``BindingLeaf::Covers``) is judged by those elements alone when none may be
@@ -2193,10 +2198,12 @@ Missed Diagnostics
   nothing there.  The ``std::uninitialized_*`` family, ``std::destroy``, and
   ``std::destroy_n`` and their ``std::ranges`` objects take a pointer or a
   class-type iterator, or an array or class-type range.  A whole
-  ``[[uninit]]`` array passed as a range is initialized or destroyed whatever
-  the range's length -- but for its elements past a range of constant bounds
-  that does not cover them: after ``std::uninitialized_fill(a, a + 2, v)``,
-  ``a[i]`` and an unmarked binding of ``a`` are accepted, ``a[3]`` is not.
+  ``[[uninit]]`` array passed as a range whose end, count, or source length is
+  not a constant position is initialized or destroyed from its start whatever
+  the range's length: after ``std::uninitialized_fill_n(a, n, v)``, ``a[i]``
+  and an unmarked binding of ``a`` are accepted.  A range of constant bounds
+  credits and destroys exactly the elements it covers (``RangePart`` on the
+  array), but past the element caps, where it too credits the array whole.
   ``std::now_init``'s argument is judged by its marking alone, so a marked
   pointer or an ``[[uninit]]`` variable's address is accepted where the
   storage is known to be initialized.
@@ -2222,9 +2229,13 @@ Missed Diagnostics
   store naming one ``[[uninit]]`` member ends the pending state of every
   member: a later read of another one, still indeterminate, is accepted.
 - ``memset``, ``memcpy``, and ``memmove`` initialize their whole destination
-  whatever the byte count and the type: after ``memset(arr, 0, sizeof(int))`` a
-  read of ``arr[3]`` is accepted, and a class object written by ``memcpy`` is
-  credited although P4222R2 §6 asks for ``construct_at``.  So do the
+  whatever the type, and whatever the byte count but for a constant count of
+  whole elements short of an array's extent, from its start, which
+  initializes those elements alone (``rangeElements``): after
+  ``memset(arr, 0, n)`` a read of ``arr[3]`` is accepted, and a constant
+  count through a marked pointer's own referent, of unknown extent, credits
+  it whole; a class object written by ``memcpy`` is credited although
+  P4222R2 §6 asks for ``construct_at``.  So do the
   element-assigning algorithms through a marked pointer, whose extent is
   unknown: ``std::fill(p, p + 1, 0)`` initializes ``p``'s whole referent.
 - A marked binding of storage a range credit through a marked pointer

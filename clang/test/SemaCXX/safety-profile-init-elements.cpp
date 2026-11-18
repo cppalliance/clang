@@ -1109,6 +1109,77 @@ int ptr_to_owned_read() {
   return p[2] + a[2];
 }
 
+// R3:352: a fill of a constant prefix initializes the array in part, so
+// neither a whole use of it nor a read at a variable index is accepted
+void sink(const int *);
+void prefix_fill_whole_use() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 2, 0);
+  sink(a); // expected-error {{pointer to uninitialized memory must be marked '[[ref_to_uninit]]'}}
+}
+int prefix_fill_var_read(int i) {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 2, 0);
+  return a[1] + a[i]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:415: a marked binding of the array, or of the rest past the prefix, may
+// refer to the part the fill left uninitialized
+void take(int *p [[ref_to_uninit]]);
+void owned_prefix_bind() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill(a, a + 2, 0);
+  int *q [[ref_to_uninit]] = a;
+  (void)q;
+}
+void owned_prefix_n_bind() {
+  int a [[uninit]] [4];
+  std::uninitialized_fill_n(a, 2, 0);
+  take(a);
+  take(a + 2);
+}
+
+// R3:352, R3:578: a byte writer's constant count of whole elements writes
+// those elements alone
+int memset_prefix() {
+  int a [[uninit]] [4];
+  __builtin_memset(a, 0, sizeof(int));
+  return a[0] + a[3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+int memset_whole(int i) {
+  int a [[uninit]] [4];
+  __builtin_memset(a, 0, sizeof a);
+  return a[i];
+}
+
+// R3:482: through a pointer seated at the array, the count is from the
+// pointer's start
+int memset_through_seat(int i) {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  __builtin_memset(p, 0, sizeof a);
+  return a[i];
+}
+int memset_prefix_through_seat() {
+  int a [[uninit]] [4];
+  int *p [[ref_to_uninit]] = a;
+  __builtin_memset(p, 0, 2 * sizeof(int));
+  return a[1] + a[3]; // expected-error {{read of a subobject of an '[[uninit]]' object accesses uninitialized memory}}
+}
+
+// R3:572: elements a destroy of a constant prefix ended are constructed again
+struct D2 {
+  int v;
+  ~D2();
+};
+void prefix_destroy_reconstruct() {
+  D2 arr [[uninit]] [4];
+  std::uninitialized_fill(arr, arr + 4, D2{1});
+  std::destroy(arr, arr + 2);
+  std::construct_at(&arr[0], D2{2});
+  std::construct_at(&arr[1], D2{2});
+}
+
 //--- loops.cpp
 // no-profiles-warning@+1 {{'profiles::enforce' attribute ignored}}
 [[profiles::enforce(std::init)]];

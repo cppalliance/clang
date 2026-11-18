@@ -3559,7 +3559,8 @@ struct DefAssignEvent {
   RangeCredit Range = RangeCredit::None;
   /// The elements of the storage Idx refers to that the event reaches (an
   /// Element entity, TrackedStorage::addElements), and the bounds of an
-  /// Interval, ToEnd, or OpenEnded position.
+  /// Interval, ToEnd, or OpenEnded position; a Write with no Range at an
+  /// Interval is a byte writer's constant count (rangeElements).
   EventPos Pos = EventPos::Whole;
   uint32_t Lo = 0, Hi = 0;
   /// Write: a construction of the elements at an Interval position, which
@@ -4922,6 +4923,19 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
     return Ev.Range != RangeCredit::None && Ev.Pos == EventPos::Interval &&
            Ev.Lo == 0 && Storage.extentOf(R) == std::optional<uint64_t>(Ev.Hi);
   };
+  // True if the range credit \p Ev at an Interval reaches only elements of
+  // the owned storage \p R that each have an Element entity, which it
+  // initializes alone.
+  auto OwnedInterval = [&](const DefAssignEvent &Ev, unsigned R) {
+    if (Ev.Range == RangeCredit::None || Ev.Pos != EventPos::Interval ||
+        !isOwnedStorage(Storage.Entities[R]))
+      return false;
+    if (Ev.Lo == Ev.Hi)
+      return true;
+    std::optional<unsigned> First = Storage.elementEntity(R, Ev.Lo),
+                            Last = Storage.elementEntity(R, Ev.Hi - 1);
+    return First && Last && *Last - *First == Ev.Hi - 1 - Ev.Lo;
+  };
   // The construction bits and the range bits, which a whole destroy,
   // release, reset, escape, or uninitialized assertion clears.
   constexpr uint16_t ConstructBits =
@@ -4976,28 +4990,41 @@ applyDefAssignEvents(ArrayRef<DefAssignEvent> BlockEvents,
       }
       Construct(Ev);
       if (std::optional<unsigned> R = WriteTarget(Ev)) {
-        WriteElements(Ev, *R, /*May=*/false);
+        // A byte writer's count is a range credit of constant bounds over
+        // storage of known extent, and a write of the storage whole
+        // elsewhere.
+        std::optional<DefAssignEvent> Bytes;
+        if (Ev.Range == RangeCredit::None && Ev.Pos == EventPos::Interval) {
+          Bytes = Ev;
+          if (Storage.extentOf(*R))
+            Bytes->Range = RangeCredit::Part;
+          else
+            Bytes->Pos = EventPos::Whole;
+        }
+        const DefAssignEvent &W = Bytes ? *Bytes : Ev;
+        WriteElements(W, *R, /*May=*/false);
         // Through an offset handle a credit reaches part of the referent, and
-        // so does one through a pointer seated at an array that does not
-        // cover its extent: it writes the elements its position reaches, and
-        // a range credit leaves the array RangePart.
-        bool Seated = !Ev.Sub.Class && Storage.seatSpan(Ev.Idx, *R) &&
-                      !CoversExtent(Ev, *R);
-        if (St.has(Ev.Idx, FlowState::Offset) || Seated) {
-          WriteStorage(Ev, *R, MayWrite);
+        // so does one short of the extent of an array a pointer is seated at,
+        // or a range credit of constant bounds short of an owned array's: it
+        // writes the elements its position reaches, and a range credit
+        // leaves the array RangePart.
+        bool Part = !W.Sub.Class && !CoversExtent(W, *R) &&
+                    (Storage.seatSpan(W.Idx, *R) || OwnedInterval(W, *R));
+        if (St.has(W.Idx, FlowState::Offset) || Part) {
+          WriteStorage(W, *R, MayWrite);
           St.update(*R, 0, FlowState::VarDestroyed);
-          if (Seated && Ev.Range != RangeCredit::None)
+          if (Part && W.Range != RangeCredit::None)
             St.update(*R, FlowState::RangePart);
           break;
         }
-        WriteStorage(Ev, *R, Write);
-        if (Ev.SkipUninitMembers)
+        WriteStorage(W, *R, Write);
+        if (W.SkipUninitMembers)
           St.update(*R, FlowState::MembersPending);
-        if ((Ev.Range == RangeCredit::Whole &&
+        if ((W.Range == RangeCredit::Whole &&
              !Storage.Entities[*R].PointerReferent) ||
-            CoversExtent(Ev, *R))
+            CoversExtent(W, *R))
           St.update(*R, FlowState::WholeRange);
-        else if (Ev.Range != RangeCredit::None)
+        else if (W.Range != RangeCredit::None)
           St.update(*R, FlowState::RangePart);
       } else if (Ev.Sub.Class && Ev.Sub.Exact) {
         // A store naming one member of storage with no SubMember for it (a
@@ -6078,6 +6105,27 @@ trackedPosition(const TrackedStorage &Storage, const Expr *Arg,
   return From;
 }
 
+/// True if the call-like \p CallLike calls a byte writer -- memset, memcpy,
+/// memmove, or a builtin or checking form of one -- whose third argument
+/// counts the bytes it writes.
+static bool isByteWriterCall(const Expr *CallLike) {
+  const auto *CE = dyn_cast<CallExpr>(CallLike);
+  switch (CE ? CE->getBuiltinCallee() : 0) {
+  case Builtin::BImemset:
+  case Builtin::BI__builtin_memset:
+  case Builtin::BI__builtin___memset_chk:
+  case Builtin::BImemcpy:
+  case Builtin::BI__builtin_memcpy:
+  case Builtin::BI__builtin___memcpy_chk:
+  case Builtin::BImemmove:
+  case Builtin::BI__builtin_memmove:
+  case Builtin::BI__builtin___memmove_chk:
+    return true;
+  default:
+    return false;
+  }
+}
+
 /// The elements of tracked storage the range of the call-like \p CallLike of
 /// a callee with \p Roles that begins at \p Arg, bound to the row's role
 /// parameter \p P, covers (ProfilesFrameworkInternals.rst, "Flow-Tracked
@@ -6085,23 +6133,48 @@ trackedPosition(const TrackedStorage &Storage, const Expr *Arg,
 /// source's length is a constant position of the same storage, ToEnd when
 /// its end is that storage's own end, OpenEnded otherwise -- in base
 /// elements of the storage entity its first position resolves to
-/// (trackedPosition), which counts in the range's value type. None for a
-/// range taken by reference, or one whose first position resolves to no
-/// tracked storage or counts in other units.
+/// (trackedPosition), which counts in the range's value type. A byte
+/// writer's destination from that storage's start covers the Interval of the
+/// whole elements a constant byte count spans, when that is short of a known
+/// extent. None for a range taken by reference, or one whose first position
+/// resolves to no tracked storage or counts in other units.
 static std::optional<ElementPosition>
 rangeElements(const TrackedStorage &Storage, const Expr *CallLike,
               const SemaProfiles::CalleeLifecycleRoles &Roles,
               const ParmVarDecl *P, const Expr *Arg) {
   QualType PT = P->getType();
+  bool Bytes = isByteWriterCall(CallLike);
   if (!Roles.KnownParam || P->getFunctionScopeIndex() != *Roles.KnownParam ||
       Roles.roleOf(P) == SemaProfiles::KnownParamRole::None ||
       PT->isReferenceType() ||
-      !(Roles.EndParam || Roles.CountParam || Roles.SourceParam))
+      !(Roles.EndParam || Roles.CountParam || Roles.SourceParam || Bytes))
     return std::nullopt;
   std::optional<TrackedPosition> Begin = trackedPosition(Storage, Arg, PT);
   if (!Begin || Begin->Index >= (1u << 16))
     return std::nullopt;
   const ASTContext &Ctx = Storage.Ctx;
+  if (Bytes) {
+    const auto *CE = cast<CallExpr>(CallLike);
+    QualType Elem = SemaProfiles::designationBaseElement(
+        Storage.Entities[Begin->Entity].Type);
+    std::optional<llvm::APSInt> Count =
+        CE->getNumArgs() > 2
+            ? CE->getArg(2)->IgnoreParenImpCasts()->getIntegerConstantExpr(Ctx)
+            : std::nullopt;
+    if (Begin->Index != 0 || Elem->isIncompleteType() ||
+        Elem->isDependentType() || !Count || Count->isNegative() ||
+        Count->getActiveBits() > 32)
+      return std::nullopt;
+    uint64_t Size = Ctx.getTypeSizeInChars(Elem).getQuantity();
+    if (!Size || Count->getZExtValue() % Size)
+      return std::nullopt;
+    uint64_t N = Count->getZExtValue() / Size;
+    std::optional<uint64_t> Extent = Storage.extentOf(Begin->Entity);
+    if ((Extent && N >= *Extent) || N >= (1u << 16))
+      return std::nullopt;
+    return ElementPosition{Begin->Entity, EventPos::Interval, 0, (uint32_t)N,
+                           true};
+  }
   QualType VT = PT->isPointerType() ? PT->getPointeeType()
                                     : SemaProfiles::rangeValueType(PT);
   std::optional<uint64_t> Span =
@@ -6320,8 +6393,9 @@ public:
   /// argument naming several names -- and a subobject at the storage's start
   /// or at an offset (DefAssignEvent::Constructs). A whole credit of a range
   /// carries what of it \p Range covers (DefAssignEvent::Range), and the
-  /// elements \p RangeAt of the storage it covers (rangeElements); with
-  /// \p ElementsOnly it credits those elements alone.
+  /// elements \p RangeAt of the storage it covers (rangeElements) -- with no
+  /// \p Range, a byte writer's count; with \p ElementsOnly it credits those
+  /// elements alone.
   void appendFor(const Expr *Arg, QualType ParamTy, DefAssignEventKind Kind,
                  QualType Designated = QualType(), bool RawExempt = false,
                  bool SkipUninitMembers = false, bool Constructs = false,
@@ -6589,7 +6663,7 @@ void ArgumentEffects::appendFor(const Expr *Arg, QualType ParamTy,
     }
     if (L.R.Entity && !L.R.Subobject) {
       Push(*L.R.Entity);
-      if (Kind == DefAssignEventKind::Write && Range == RangeCredit::Part)
+      if (Kind == DefAssignEventKind::Write && Range != RangeCredit::Whole)
         AtRange(L, Events.back());
     }
     // A credit of part of the storage may have initialized it, so it is no
@@ -9696,7 +9770,8 @@ struct LifecycleNames {
 /// elements (SemaProfiles::isFlowTrackedRangeLeaf). With \p Credits, also on
 /// each argument bound to a parameter the call initializes. \p OnRange, if
 /// given, is called on each such argument bound to a known row's role
-/// parameter whose range has an end, a count, or a source.
+/// parameter whose range has an end, a count, or a source, or to a byte
+/// writer's destination (isByteWriterCall).
 static void forEachLifecycleLeaf(
     Sema &S, const Decl *D,
     llvm::function_ref<void(const SemaProfiles::ShapeLeaf &,
@@ -9775,7 +9850,8 @@ static void forEachLifecycleLeaf(
                  Roles.roleOf(P) != SemaProfiles::KnownParamRole::None);
           if (OnRange && Roles.KnownParam &&
               P->getFunctionScopeIndex() == *Roles.KnownParam &&
-              (Roles.EndParam || Roles.CountParam || Roles.SourceParam))
+              (Roles.EndParam || Roles.CountParam || Roles.SourceParam ||
+               isByteWriterCall(CallLike)))
             OnRange(CallLike, Roles, P, Arg);
         });
   };

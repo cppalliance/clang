@@ -1142,7 +1142,10 @@ the output range:
 execution-policy overload, so the range must refer to uninitialized memory -- an
 initialized range is rejected, like the paper's
 ``uninitialized_fill(a1, 10)`` -- and is initialized whole by the call, while
-the source range of the copy and move forms is an ordinary unmarked parameter.
+the source range of the copy and move forms is an ordinary unmarked parameter;
+a range of constant bounds over part of an array initializes that part alone
+(§4.6, below), so after ``std::uninitialized_fill(a, a + 2, v)`` a read of
+``a[i]`` and an unmarked binding of ``a`` are rejected.
 A range whose end, count, or source length is a constant position of the
 storage its first iterator points into (``a + 2, a + 4``; ``p`` and ``4``;
 ``&m[0][0], &m[0][0] + 12``) also initializes each element it covers (§4.6):
@@ -1403,12 +1406,15 @@ the pointer is not diagnosed there (see :ref:`profiles-init-known-gaps`).
 
 The standard byte-writing callees ``memset``, ``memcpy``, and ``memmove``
 are recognized without annotation as initializing their destination: the
-destination accepts storage in any state and is initialized whole by the
-call, whatever the byte count -- ``memset(arr, 0, sizeof arr)`` initializes
-a local ``[[uninit]]`` array, ``memset(p, 0, n)`` the storage a marked
-pointer refers to (not its further elements: ``p[1]`` stays a read through
-the marker) -- and a second call on the same storage is no double
-initialization.  The returned destination is initialized memory.  The
+destination accepts storage in any state and is initialized by the call --
+``memset(arr, 0, sizeof arr)`` initializes a local ``[[uninit]]`` array
+whole, ``memset(arr, 0, sizeof(int))`` its first element alone (a constant
+count of whole elements short of an array's extent, from its start or
+through a pointer bound to it, initializes those elements, §4.6), and
+``memset(p, 0, n)`` the storage a marked pointer refers to (not its further
+elements: ``p[1]`` stays a read through the marker) -- and a second call on
+the same storage is no double initialization.  The returned destination is
+initialized memory.  The
 source of ``memcpy`` and ``memmove`` is an ordinary unmarked parameter, so
 an uninitialized source is rejected.  A copy between two pointer objects whose
 pointee types agree but for qualifiers (``memcpy(&q, &p, sizeof q)``) is also
