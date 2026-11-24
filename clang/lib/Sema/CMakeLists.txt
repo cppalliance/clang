@@ -81,6 +81,7 @@ add_clang_library(clangSema
   SemaOpenMP.cpp
   SemaOverload.cpp
   SemaPPC.cpp
+  SemaProfileInvalidation.cpp
   SemaProfiles.cpp
   SemaPseudoObject.cpp
   SemaRISCV.cpp
@@ -114,6 +115,7 @@ add_clang_library(clangSema
   clangAST
   clangAnalysis
   clangAnalysisLifetimeSafety
+  clangAnalysisProfileInvalidation
   clangBasic
   clangEdit
   clangLex

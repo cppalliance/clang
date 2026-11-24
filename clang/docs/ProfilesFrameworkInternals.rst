@@ -701,3 +701,70 @@ The names ``test::other``, ``test::bounds``, ``test::new_profile``, and
 negative tests as "some other profile" stand-ins; adding a real profile under
 any of them would invalidate those tests.
 
+
+The std::invalidation Implementation Map
+========================================
+
+``std::invalidation`` (documented in :doc:`ProfilesFramework`) implements
+the profile of Bjarne Stroustrup's draft paper "An invalidation profile"
+(*the invalidation draft*), a restatement of P3446R0.  It has three parts:
+
+- The analysis library ``clangAnalysisProfileInvalidation``
+  (``clang/lib/Analysis/ProfileInvalidation``, namespace
+  ``clang::profiles::invalidation``) owns the flow analysis.  Its entry
+  point, ``analyzeInvalidation``
+  (``clang/Analysis/Analyses/ProfileInvalidation/InvalidationAnalysis.h``),
+  builds the CFG of one body and runs the analysis over it.  The library
+  links only ``clangAST``, ``clangAnalysis``, and ``clangBasic`` and calls
+  no Sema interface: what it finds goes back to its caller as data, so it
+  needs no callback object such as LifetimeSafety's
+  ``LifetimeSafetySemaHelper``, and ``clangSema`` links it without a
+  dependency cycle.
+- The Sema glue, ``sema::runStdInvalidationChecks``
+  (``clang/lib/Sema/SemaProfileInvalidation.cpp``), runs the analysis over
+  one body when the profile is live and owns what Sema does with the
+  results: ordering, the ``shouldEmitProfileViolation`` gate, and emission.
+- The ``CFGProfiles`` row ``{"std::invalidation", /*DiagID=*/0, ...}`` in
+  ``AnalysisBasedWarnings.cpp`` installs ``runStdInvalidationPass``, a
+  wrapper over the glue, as its ``ExtraPass``.  The row gives the pass the
+  riders' dispatch, ``-w`` and post-error paths included (`CFG Riders`_): it
+  runs once per analyzed body in a non-dependent context, so once per
+  template instantiation and never on the pattern.  Its diagnostic is ``0``,
+  so it takes no part in the uninitialized-read reporter, but it still makes
+  ``hasLiveCFGProfile`` true: while ``std::invalidation`` is live, every
+  analyzed body also gets the shared CFG built and Clang's
+  uninitialized-variables analysis run, with or without ``-Wuninitialized``.
+
+The pass ignores the shared CFG the dispatch hands its ``ExtraPass`` and
+builds one of its own on an ``AnalysisDeclContext`` private to it, so the
+shape contract of `CFG Riders`_ does not bind it, and its results do not
+depend on which other analyses run.  ``analyzeInvalidation`` sets the build options, each for a
+reason:
+
+- ``PruneTriviallyFalseEdges`` off: the builder evaluates no condition, so
+  every branch is a path whatever its condition's value.  The invalidation
+  draft §2 treats every deletion and every access as unconditional, and a
+  verdict never depends on what an implementation can evaluate at compile
+  time.
+- ``AddEHEdges``: a call that can throw also continues to its handler, or
+  to the exit, so a handler is reached with the state at each call that can
+  throw into it.
+- ``AddInitializers``: a constructor's base, delegating, and member
+  initializers are elements, so their stores into the object under
+  construction are part of the body.
+- ``AddImplicitDtors`` and ``AddTemporaryDtors``: the implicit destructor
+  calls of locals, members, bases, and temporaries are elements, at the
+  points where they run.
+- ``AddLifetime``: every automatic variable gets a lifetime-end marker where
+  its storage ends -- the only marker for a trivially destructible one,
+  which has no destructor call -- and each full-expression a cleanup marker
+  listing the temporaries that end with it.
+- ``AddCXXDefaultInitExprInCtors`` and ``AddCXXDefaultInitExprInAggregates``:
+  a default member initializer's expression is an element where a
+  constructor or an aggregate initialization uses it.
+- ``setAllAlwaysAdd``: every expression is an element of its own, in
+  evaluation order.
+
+The ``std-invalidation`` statistics (``-print-stats`` in an assertions
+build) count the bodies analyzed and the blocks of their CFGs.
+

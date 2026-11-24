@@ -14,6 +14,7 @@
 
 #include "clang/Sema/AnalysisBasedWarnings.h"
 #include "SemaLifetimeSafety.h"
+#include "SemaProfileInvalidation.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
@@ -1749,10 +1750,20 @@ static void runTestCFGHooksPass(Sema &S, const Decl *, AnalysisDeclContext &AC,
                 << Entry.Name;
 }
 
+/// ExtraPass of the std::invalidation row: the analysis builds a CFG of its
+/// own, so the shared one in \p AC goes unused; see runStdInvalidationChecks.
+static void runStdInvalidationPass(Sema &S, const Decl *D,
+                                   AnalysisDeclContext &AC,
+                                   const CFGProfileEntry &Entry) {
+  sema::runStdInvalidationChecks(S, D, Entry.Name);
+}
+
 constexpr CFGProfileEntry CFGProfiles[] = {
     {"test::uninit_read", diag::err_profile_uninit_read},
     {"test::cfg_hooks", diag::err_profile_cfg_hooks_uninit_read,
      &isTestCFGHooksExemptVar, &configureTestCFGHooksCFG, &runTestCFGHooksPass},
+    {"std::invalidation", /*DiagID=*/0, /*VarExempt=*/nullptr,
+     /*ConfigureCFG=*/nullptr, &runStdInvalidationPass},
 };
 
 /// Diagnose an uninitialized read of \p vd under the live CFGProfiles rows,
