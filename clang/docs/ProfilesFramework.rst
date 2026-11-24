@@ -365,6 +365,28 @@ outside the test suite (see `Test Profiles`_).  Trap emission and the
 pilot's known blind spots are described in :doc:`ProfilesFrameworkInternals`.
 
 
+The ``std::invalidation`` Profile
+=================================
+
+``std::invalidation`` is the invalidation profile proposed by Bjarne
+Stroustrup's draft paper "An invalidation profile" (October 2026, without a
+paper number; *the invalidation draft*), a restatement of "Profile
+invalidation -- eliminating dangling pointers" (`P3446R0
+<https://open-std.org/JTC1/SC22/WG21/docs/papers/2024/p3446r0.pdf>`_).  The
+invalidation draft's guarantee: **a pointer can be dereferenced only if it
+points to an existing object**, where a pointer is anything that refers
+directly to an object -- a built-in pointer, a reference, an iterator, or a
+class that contains one.
+
+Clang recognizes the profile's name but implements none of its rules.
+``[[profiles::enforce(std::invalidation)]]`` and
+``-fprofiles-enforce=std::invalidation`` draw no unknown-profile warning and
+diagnose nothing, ``-Wprofile-std-invalidation`` names the profile's
+diagnostic group (see `Diagnostic Groups`_), and a
+``[[profiles::suppress(std::invalidation, rule: "...")]]`` draws the
+unknown-rule warning whatever the rule name.
+
+
 Test Profiles
 =============
 

@@ -2033,6 +2033,8 @@ def ProfileTestClassFinal : ProfileGroup<"test::class_final">;
 def ProfileTestCtorFinal : ProfileGroup<"test::ctor_final">;
 def ProfileTestArithZeroDivide : ProfileRuleGroup<"test::arith", "zero_divide">;
 def ProfileTestArith : ProfileGroup<"test::arith", [ProfileTestArithZeroDivide]>;
+def ProfileStdInvalidation : ProfileGroup<"std::invalidation">;
 def Profiles : DiagGroup<"profiles", [ProfileTestTypeCast, ProfileTestUninitRead,
                                       ProfileTestCfgHooks, ProfileTestClassFinal,
-                                      ProfileTestCtorFinal, ProfileTestArith]>;
+                                      ProfileTestCtorFinal, ProfileTestArith,
+                                      ProfileStdInvalidation]>;
