@@ -36,6 +36,58 @@ TEST(CFG, RangeBasedForOverDependentType) {
   EXPECT_EQ(BuildResult::SawFunctionBody, BuildCFG(Code).getStatus());
 }
 
+// With exception edges, the condition of a range-based for whose comparison
+// can throw spans two blocks; the loop is entered, and its increment loops
+// back, at the first of them.
+TEST(CFG, RangeBasedForThrowingConditionWithEHEdges) {
+  const char *Code = R"(
+    struct Iter {
+      int operator*() const noexcept;
+      Iter &operator++() noexcept;
+    };
+    bool operator!=(const Iter &, const Iter &);
+    struct Range {
+      Iter begin() noexcept;
+      Iter end() noexcept;
+    };
+    void f(Range &R) {
+      for (int X : R)
+        (void)X;
+    }
+  )";
+  CFG::BuildOptions Options;
+  Options.AddEHEdges = true;
+  BuildResult B = BuildCFG(Code, Options, ast_matchers::hasName("f"));
+  ASSERT_EQ(BuildResult::BuiltCFG, B.getStatus());
+  CFG *Cfg = B.getCFG();
+
+  const CFGBlock *ConditionBlock = nullptr;
+  const CFGBlock *CallBlock = nullptr;
+  for (const CFGBlock *Block : *Cfg) {
+    if (isa_and_nonnull<CXXForRangeStmt>(Block->getTerminatorStmt()))
+      ConditionBlock = Block;
+    for (const CFGElement &Element : *Block)
+      if (std::optional<CFGStmt> S = Element.getAs<CFGStmt>())
+        if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(S->getStmt());
+            Call && Call->getOperator() == OO_ExclaimEqual)
+          CallBlock = Block;
+  }
+  ASSERT_NE(nullptr, ConditionBlock);
+  ASSERT_NE(nullptr, CallBlock);
+  ASSERT_NE(ConditionBlock, CallBlock);
+
+  // The comparison's block continues to the condition block or, by its
+  // exception edge, to the exit.
+  EXPECT_EQ(2u, CallBlock->succ_size());
+  EXPECT_TRUE(llvm::is_contained(CallBlock->succs(), ConditionBlock));
+  EXPECT_TRUE(llvm::is_contained(CallBlock->succs(), &Cfg->getExit()));
+  // Only the comparison's block reaches the condition block.
+  ASSERT_EQ(1u, ConditionBlock->pred_size());
+  EXPECT_EQ(CallBlock, ConditionBlock->pred_begin()->getReachableBlock());
+  // The code before the loop and the increment reach the comparison's block.
+  EXPECT_EQ(2u, CallBlock->pred_size());
+}
+
 TEST(CFG, StaticInitializerLastCondition) {
   const char *Code = "void f() {\n"
                      "  int i = 5 ;\n"
