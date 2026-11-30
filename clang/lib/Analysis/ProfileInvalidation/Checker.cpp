@@ -31,6 +31,9 @@ class Checker {
 
   /// Name the object region \p R belongs to in \p V.
   void setSubject(RegionID R, Violation &V) const;
+  /// Name the memory of region \p R, which outlives the body, as \p V's
+  /// destination.
+  void setDestination(RegionID R, Violation &V) const;
   /// Report a use at \p Site of the value \p Set if it holds a poisoned
   /// token.
   void checkValue(TokenSet Set, const Expr *Site);
@@ -128,11 +131,57 @@ void Checker::checkStore(const PointsToState &S, const Fact &F) {
   // Storing into memory the analysis does not track, or that outlives the
   // body, uses the stored value.
   bool UsesValue = false;
-  for (TokenID T : PT.getSet(S, F.Dst))
-    if (!Ctx.Locs.isLocal(Ctx.Locs.token(T).Target))
+  RegionID Outliving;
+  for (TokenID T : PT.getSet(S, F.Dst)) {
+    const Token &Tk = Ctx.Locs.token(T);
+    if (!Ctx.Locs.isLocal(Tk.Target))
       UsesValue = true;
+    if (!Outliving && !Tk.Poison && Ctx.Locs.outlivesBody(Tk.Target))
+      Outliving = Tk.Target;
+  }
+  TokenSet Value = PT.getSet(S, F.Src);
   if (UsesValue)
-    checkValue(PT.getSet(S, F.Src), F.E);
+    checkValue(Value, F.E);
+  if (!Outliving)
+    return;
+  // Storing a pointer to a live local region there lets it outlive its
+  // object; a dead one is the use's to report.
+  for (TokenID T : Value) {
+    const Token &Tk = Ctx.Locs.token(T);
+    if (Tk.Poison || !Ctx.Locs.isLocal(Tk.Target))
+      continue;
+    Violation V;
+    V.R = Rule::DanglingStore;
+    V.Loc = F.E->getExprLoc();
+    setSubject(Tk.Target, V);
+    setDestination(Outliving, V);
+    Out.push_back(std::move(V));
+    return;
+  }
+}
+
+void Checker::setDestination(RegionID R, Violation &V) const {
+  const Locations &Locs = Ctx.Locs;
+  RegionID Root = Locs.region(R).RootRegion;
+  switch (Locs.region(Root).Root) {
+  case RootKind::This: {
+    // The member of *this the first step names.
+    while (Locs.region(R).Depth > 1)
+      R = Locs.region(R).Parent;
+    V.DestKind = DestinationKind::Member;
+    V.Destination = Locs.region(R).Field;
+    return;
+  }
+  case RootKind::Static:
+  case RootKind::Capture:
+    V.DestKind = DestinationKind::Variable;
+    V.Destination = Locs.getRootDecl(Root);
+    return;
+  default:
+    V.DestKind = DestinationKind::ReachedThrough;
+    V.Destination = Locs.getReachedThrough(Root);
+    return;
+  }
 }
 
 void Checker::checkEscape(const PointsToState &S, const Fact &F) {

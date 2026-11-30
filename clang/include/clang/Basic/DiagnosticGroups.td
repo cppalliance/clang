@@ -2039,10 +2039,13 @@ def ProfileStdInvalidationUseAfterScope
     : ProfileRuleGroup<"std::invalidation", "use_after_scope">;
 def ProfileStdInvalidationDanglingReturn
     : ProfileRuleGroup<"std::invalidation", "dangling_return">;
+def ProfileStdInvalidationDanglingStore
+    : ProfileRuleGroup<"std::invalidation", "dangling_store">;
 def ProfileStdInvalidation
     : ProfileGroup<"std::invalidation", [ProfileStdInvalidationUseAfterDelete,
                                          ProfileStdInvalidationUseAfterScope,
-                                         ProfileStdInvalidationDanglingReturn]>;
+                                         ProfileStdInvalidationDanglingReturn,
+                                         ProfileStdInvalidationDanglingStore]>;
 def Profiles : DiagGroup<"profiles", [ProfileTestTypeCast, ProfileTestUninitRead,
                                       ProfileTestCfgHooks, ProfileTestClassFinal,
                                       ProfileTestCtorFinal, ProfileTestArith,

@@ -14428,6 +14428,11 @@ def err_inval_dangling_return : ProfileRule<
   "%select{returning|throwing}1 a pointer or container that may hold a "
   "pointer to %select{%3|a temporary object}2 under profile '%0'",
   ProfileStdInvalidationDanglingReturn>;
+def err_inval_dangling_store : ProfileRule<
+  "storing a pointer or container that may hold a pointer to "
+  "%select{%2|a temporary object}1 into %select{%4|member %4|an object "
+  "reached through %4|memory}3, which outlives it, under profile '%0'",
+  ProfileStdInvalidationDanglingStore>;
 def note_inval_deleted : Note<"deleted here">;
 def note_inval_destroyed : Note<"destroyed here">;
 def note_inval_storage_reused : Note<"storage reused here">;

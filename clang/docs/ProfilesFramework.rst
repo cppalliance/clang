@@ -399,6 +399,9 @@ Rule                     Diagnoses
                          scope or full-expression ended.
 ``dangling_return``      A ``return`` or ``throw`` of a pointer or reference
                          that may designate an object of the function.
+``dangling_store``       A store of a pointer or reference that may
+                         designate an object of the function into memory
+                         that outlives the function.
 ======================== ====================================================
 
 The analysis runs on every function body Clang analyzes while the profile
@@ -499,15 +502,39 @@ temporary of the function must not be returned or thrown (rule
      return p;             // OK: what the caller passed
    }
 
-A pointer may leave the function when it designates what a parameter
-designates, a variable of static or thread storage duration, a string
-literal, an object allocated by ``new`` or ``malloc``, ``*this``, or an
-object reached by loading a pointer from any of these.  It may not when it
-designates a local variable (a by-value parameter included), a temporary, or
-a handler's exception object, on any path.  The check runs where the
-returned or thrown value is complete, before the temporaries of its
-full-expression end; a value whose object already ended draws the use rules
-instead.
+Nor may such a pointer be stored into memory that outlives the function
+(rule ``dangling_store``; the invalidation draft §6; P3446R0 §1.3):
+
+.. code-block:: c++
+
+   int glob = 5;
+   int *glob_ptr = nullptr;
+
+   void f(int *p1) {
+     int x = 7;
+     glob_ptr = &x;        // error: 'x' will dangle
+     glob_ptr = p1;        // OK: a pointer passed in
+     glob_ptr = &glob;     // OK: a pointer to a static
+   }
+
+The memory that outlives the function is: a variable of static or thread
+storage duration, a static local's initializer included; a member of
+``*this``, member initializers and default member initializers included;
+the object a parameter designates (``*out = &x`` through an ``int **out``,
+or ``out = &x`` through an ``int *&out``); a variable a lambda captures; and
+an object reached by loading a pointer from any of these.  Automatic
+variables, their members, and objects the function allocated may hold any
+pointer.
+
+A pointer may leave the function -- returned, thrown, or stored -- when it
+designates what a parameter designates, a variable of static or thread
+storage duration, a string literal, an object allocated by ``new`` or
+``malloc``, ``*this``, or an object reached by loading a pointer from any of
+these.  It may not when it designates a local variable (a by-value
+parameter included), a temporary, or a handler's exception object, on any
+path.  A return or throw is checked where its value is complete, before the
+temporaries of its full-expression end; a value whose object already ended
+draws the use rules instead.
 
 
 What the Analysis Follows

@@ -149,6 +149,19 @@ bool Locations::isLocal(RegionID R) const {
   return K == RootKind::Local || K == RootKind::Temp;
 }
 
+bool Locations::outlivesBody(RegionID R) const {
+  switch (region(region(R).RootRegion).Root) {
+  case RootKind::Static:
+  case RootKind::This:
+  case RootKind::Param:
+  case RootKind::Capture:
+  case RootKind::Ld:
+    return true;
+  default:
+    return false;
+  }
+}
+
 const NamedDecl *Locations::getReachedThrough(RegionID R) const {
   R = region(R).RootRegion;
   while (region(R).Root == RootKind::Ld) {

@@ -37,6 +37,9 @@ enum class Rule : uint8_t {
   UseAfterScope,
   /// A return or throw of a value that may point to an object of the body.
   DanglingReturn,
+  /// A store of a value that may point to an object of the body into memory
+  /// that outlives it.
+  DanglingStore,
 };
 
 /// An event that ends an object's life.
@@ -72,6 +75,17 @@ enum class SubjectKind : uint8_t {
   Temporary,
 };
 
+/// How a DanglingStore violation names the memory stored into.
+enum class DestinationKind : uint8_t {
+  /// The variable Violation::Destination.
+  Variable,
+  /// The member Violation::Destination of \c *this.
+  Member,
+  /// An object reached through the parameter, variable, or member
+  /// Violation::Destination.
+  ReachedThrough,
+};
+
 /// A note attached to a violation: the event behind it.
 struct Note {
   EventKind Kind;
@@ -94,6 +108,9 @@ struct Violation {
   /// For a use rule, true if the value is dead on every path reaching the
   /// use, false if only on some.
   bool EveryPath = false;
+  /// For DanglingStore, the memory stored into.
+  DestinationKind DestKind = DestinationKind::Variable;
+  const NamedDecl *Destination = nullptr;
   llvm::SmallVector<Note, 1> Notes;
 };
 

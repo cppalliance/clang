@@ -53,6 +53,17 @@ void d6_valid(int *p1) {
   *p4 = 4;
 }
 
+// The invalidation draft §6: escaping pointers, with the paper's
+// int glob_ptr read as int *glob_ptr
+int *glob_ptr = nullptr;
+void d6_escape(int *p1) {
+  int x = 7;
+  glob_ptr = &x; // expected-error {{storing a pointer or container that may hold a pointer to 'x' into 'glob_ptr', which outlives it}}
+  glob_ptr = p1;
+  glob_ptr = new int{9};
+  glob_ptr = &glob;
+}
+
 // P3446R0 §1.2
 void p12_f(int x) {
   int *p = new int{7};

@@ -172,6 +172,10 @@ public:
   /// True if \p R lives no longer than the analyzed body: its root is a
   /// local or a temporary.
   bool isLocal(RegionID R) const;
+  /// True if \p R outlives the analyzed body and is not the body's to
+  /// manage: its root is a static, \c *this, a parameter's object, a
+  /// captured variable, or an object loaded from one of these.
+  bool outlivesBody(RegionID R) const;
   /// The declaration that names \p R's root, if any.
   const NamedDecl *getRootDecl(RegionID R) const;
   /// The declaration a value reaching \p R was reached through: the root

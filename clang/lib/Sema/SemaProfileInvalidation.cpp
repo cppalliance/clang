@@ -34,6 +34,8 @@ static unsigned getRuleDiagID(Rule R) {
     return diag::err_inval_use_after_scope;
   case Rule::DanglingReturn:
     return diag::err_inval_dangling_return;
+  case Rule::DanglingStore:
+    return diag::err_inval_dangling_store;
   }
   llvm_unreachable("unknown std::invalidation rule");
 }
@@ -94,6 +96,16 @@ static void emitViolation(Sema &S, StringRef Profile, const Violation &V,
     auto DB = S.Diag(V.Loc, DiagID);
     DB << Profile << V.Select << (Kind == SubjectKind::Temporary ? 1u : 0u);
     AddSubject(DB);
+    break;
+  }
+  case Rule::DanglingStore: {
+    auto DB = S.Diag(V.Loc, DiagID);
+    DB << Profile << (Kind == SubjectKind::Temporary ? 1u : 0u);
+    AddSubject(DB);
+    if (V.Destination)
+      DB << static_cast<unsigned>(V.DestKind) << V.Destination;
+    else
+      DB << 3u << "";
     break;
   }
   }

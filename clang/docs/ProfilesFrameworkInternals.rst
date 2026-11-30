@@ -889,9 +889,11 @@ The stages:
   At each use, and at each store into memory that is not local, a value
   holding a poisoned token is a violation; the note names the earliest kill,
   by location, among its poisoned tokens, and the subject comes from the
-  poisoned token's root.  At each *escape* -- a return or a throw -- a
-  live token of a local region is a violation; the check skips poisoned
-  tokens, which the escape's use reports.
+  poisoned token's root.  At each *escape* -- a return or a throw, or a
+  store whose destination *outlives the body* (a region rooted at
+  ``Static``, ``This``, ``Param``, ``Capture``, or ``Ld``) -- a live token
+  of a local region is a violation; the check skips poisoned tokens, which
+  the escape's use reports.
 
 Loads and stores:
 
@@ -966,7 +968,12 @@ Missed Diagnostics
   call.
 - A pointer to an object the body allocated may leave the body, even when
   the body deletes the object later, and the pointers that object holds are
-  not checked when it leaves (P3446R0 §1.10).
+  not checked when it leaves (P3446R0 §1.10); a store into such an object is
+  not checked either.
+- A pointer the body received from its caller may be stored anywhere,
+  including into a static (the invalidation draft §6 accepts
+  ``glob_ptr = p1``), although the caller may have passed a pointer to one
+  of its own locals.
 - Coroutine bodies are not analyzed.
 - A body that exhausts the visit budget gets no diagnostics.
 
