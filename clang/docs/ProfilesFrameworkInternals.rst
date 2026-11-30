@@ -851,8 +851,8 @@ The analysis uses these terms:
 
 The stages:
 
-- ``FactGenerator`` visits the reachable blocks in reverse post-order, and
-  each block's elements in evaluation order: ``setAllAlwaysAdd`` makes every
+- ``FactGenerator`` visits the reachable blocks in reverse post-order, then
+  the unreachable ones, and each block's elements in evaluation order: ``setAllAlwaysAdd`` makes every
   expression an element of its own.  Each expression has one origin, shared
   with the wrappers that pass its value through unchanged (parentheses,
   full-expressions, ``CXXBindTemporaryExpr``, opaque values, default member
@@ -876,8 +876,11 @@ The stages:
   the scopes they leave, so a handler's block starts with the expiry of
   every variable and temporary of its ``try`` block.  These kills name the
   root, not a value, and do nothing when no fact named the root.
-- ``PointsTo`` runs the fixpoint and keeps the state at block entries only:
-  an immutable map from origin to token set.  The cells, and the expression
+- ``PointsTo`` runs the fixpoint, on the driver of ``Dataflow.h``, which
+  seeds each block no path from the entry reaches with the state after the
+  entry block (the first unreachable block in the source first; the blocks
+  it reaches follow from it), and keeps the state at block entries only: an
+  immutable map from origin to token set.  The cells, and the expression
   origins a block other than their own reads, are *persistent*; the other
   origins are block-local and live in a second map that the block's end
   drops, so a join, the union of the two states, merges only what crosses
@@ -982,3 +985,6 @@ Deliberate Strictnesses
 - A load past the cap on ``Ld`` roots designates the deepest one
   approximately, so a loop that walks a list and deletes its nodes reaches,
   to the analysis, a node it already deleted (P3446R0 §1.9).
+- Code no path reaches is analyzed, each unreachable region from the state
+  at the function's entry (the invalidation draft §6 diagnoses a ``return``
+  that follows another).

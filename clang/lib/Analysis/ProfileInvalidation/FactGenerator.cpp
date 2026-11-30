@@ -26,6 +26,7 @@
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -1178,8 +1179,15 @@ void Generator::run() {
         Worklist.push_back(Child);
     }
   }
-  for (const CFGBlock *B : *AC.getAnalysis<PostOrderCFGView>())
+  // The reachable blocks in reverse post-order, then the unreachable ones.
+  llvm::BitVector Visited(Cfg.getNumBlockIDs());
+  for (const CFGBlock *B : *AC.getAnalysis<PostOrderCFGView>()) {
     visitBlock(B);
+    Visited.set(B->getBlockID());
+  }
+  for (const CFGBlock *B : llvm::reverse(Cfg))
+    if (!Visited.test(B->getBlockID()))
+      visitBlock(B);
   enterHandlers();
   seedEntry();
   markPersistentOrigins();

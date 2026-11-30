@@ -10,7 +10,8 @@
 /// adapted from clang/lib/Analysis/LifetimeSafety/Dataflow.h at 2549a2c39b4b:
 /// it is forward only, stores the state at block entries only (the checker
 /// replays a block from its entry state), drops the block-local half of a
-/// block's exit state, and stops at a budget of block visits. See
+/// block's exit state, seeds the blocks no path reaches from the entry
+/// state, and stops at a budget of block visits. See
 /// clang/docs/ProfilesFrameworkInternals.rst, "The std::invalidation Flow
 /// Analysis".
 ///
@@ -35,6 +36,9 @@ namespace clang::profiles::invalidation::detail {
 /// - \c Lattice join(Lattice, Lattice); the state where paths meet;
 /// - \c Lattice transfer(Lattice, const FactT &); one fact's effect;
 /// - \c Lattice finishBlock(Lattice); applied to a block's exit state.
+///
+/// A block no path from the entry reaches starts from the state after the
+/// entry block, so the analysis checks unreachable code too.
 ///
 /// \p FactMgrT provides \c getFacts(const CFGBlock *), the facts of a block
 /// in order.
@@ -69,23 +73,39 @@ public:
     const CFGBlock *Start = &Cfg.getEntry();
     InStates[Start] = D.getInitialState();
     W.enqueueBlock(Start);
-    while (const CFGBlock *B = W.dequeue()) {
-      if (++BlockVisits > MaxBlockVisits)
-        return false;
-      Lattice StateOut = D.finishBlock(transferBlock(B, *getInState(B)));
-      for (const CFGBlock *Succ : B->succs()) {
-        if (!Succ)
-          continue;
-        std::optional<Lattice> OldInState = getInState(Succ);
-        Lattice NewInState =
-            !OldInState ? StateOut : D.join(*OldInState, StateOut);
-        if (!OldInState || NewInState != *OldInState) {
-          InStates[Succ] = NewInState;
-          W.enqueueBlock(Succ);
+    std::optional<Lattice> EntryOut;
+    while (true) {
+      while (const CFGBlock *B = W.dequeue()) {
+        if (++BlockVisits > MaxBlockVisits)
+          return false;
+        Lattice StateOut = D.finishBlock(transferBlock(B, *getInState(B)));
+        if (B == Start && !EntryOut)
+          EntryOut = StateOut;
+        for (const CFGBlock *Succ : B->succs()) {
+          if (!Succ)
+            continue;
+          std::optional<Lattice> OldInState = getInState(Succ);
+          Lattice NewInState =
+              !OldInState ? StateOut : D.join(*OldInState, StateOut);
+          if (!OldInState || NewInState != *OldInState) {
+            InStates[Succ] = NewInState;
+            W.enqueueBlock(Succ);
+          }
         }
       }
+      // Seed the unreached block that comes first in the source (the CFG
+      // numbers blocks backward, so the highest ID) and resume; the blocks
+      // it reaches follow from it.
+      const CFGBlock *Unreached = nullptr;
+      for (const CFGBlock *B : Cfg)
+        if (!InStates.count(B) &&
+            (!Unreached || B->getBlockID() > Unreached->getBlockID()))
+          Unreached = B;
+      if (!Unreached || !EntryOut)
+        return true;
+      InStates[Unreached] = *EntryOut;
+      W.enqueueBlock(Unreached);
     }
-    return true;
   }
 
   /// The state on entry to \p B, or none if the analysis never reached it.

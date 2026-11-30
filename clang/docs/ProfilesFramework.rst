@@ -382,9 +382,12 @@ Clang implements the profile for built-in pointers and references.  A flow
 analysis of each function body follows the objects every pointer and
 reference may designate, with every branch considered taken (the
 invalidation draft §2), and diagnoses a use of a pointer or reference after
-its object ended.  Each rule has a name, so it can be suppressed
-individually with ``[[profiles::suppress(std::invalidation, rule:
-"name")]]`` (see `Suppressing Enforcement`_):
+its object ended.  Code no path reaches -- after a ``return``, a call to a
+``[[noreturn]]`` function, or an endless loop -- is analyzed as well, from
+the state at the function's entry (the invalidation draft §6 rejects a
+``return`` that follows another).  Each rule has a name, so it can be
+suppressed individually with ``[[profiles::suppress(std::invalidation,
+rule: "name")]]`` (see `Suppressing Enforcement`_):
 
 ======================== ====================================================
 Rule                     Diagnoses
