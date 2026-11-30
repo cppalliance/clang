@@ -12,9 +12,10 @@ violation by rule kind and by Boost library, and emits:
 
 Text parsing is used deliberately: the human-readable log is a required
 deliverable and per-TU SARIF capture under parallel b2 is not practical. Every
-profile diagnostic ends in "under profile 'std::init'", which isolates our
-errors and excludes the test:: profiles (which share some wording) and unrelated
-Boost/clang errors. See the diagnostic catalog in DiagnosticSemaKinds.td.
+profile diagnostic says "under profile 'std::init'", which isolates our errors
+and excludes the test:: profiles and unrelated Boost/clang errors, and ends in
+its rule's diagnostic flag ([-Wprofile-std-init-<rule>]), which names the rule.
+See the ProfileStdInit groups in DiagnosticGroups.td.
 
 Uses only the Python standard library.
 """
@@ -35,53 +36,41 @@ _DIAG_RE = re.compile(
 _PROFILE_RE = re.compile(r"under profile '(?P<profile>[^']+)'")
 _CRASH_MARKER = "PLEASE submit a bug report"
 
-# Rule classification, applied in order; first match wins. Each entry is
-# (rule, predicate(msg)). Ordering matters where messages share substrings
-# (e.g. uninit_read's "...read through a '[[ref_to_uninit]]'..." must be caught
-# before the ref_to_uninit check, and uninit_write's "does not initialize it"
-# before ctor_uninit_member's "constructor does not initialize"). See
-# clang/include/clang/Basic/DiagnosticSemaKinds.td for the source messages.
-def _has(*needles):
-    return lambda m: all(n in m for n in needles)
+# The rule's diagnostic flag, "[-Wprofile-std-init-<rule>]" with the rule name's
+# underscores spelled as dashes (ProfileRuleGroup in DiagnosticGroups.td).
+_RULE_FLAG_RE = re.compile(r"-Wprofile-std-init-(?P<rule>[a-z0-9-]+)\]\s*$")
 
-
-def _any(*needles):
-    return lambda m: any(n in m for n in needles)
-
-
-_RULES = [
-    ("uninit_read", _any("is read before initialization",
-                         "accesses uninitialized memory")),
-    ("uninit_write", _has("does not initialize it")),
-    ("ctor_uninit_member", _has("constructor does not initialize")),
-    ("ref_to_uninit", _any("[[ref_to_uninit]]",
-                           "binds a reference to uninitialized memory",
-                           "binds its implicit object parameter")),
-    ("double_destroy", _has("is destroyed again")),
-    ("destroy_uninit", _has("uninitialized storage is destroyed")),
-    ("pointer_marker", _has("'[[uninit]]' cannot be applied to a pointer")),
-    ("static_marker", _has("'[[uninit]]' cannot be applied to variable",
-                           "storage duration")),
-    ("union_marker", _has("'[[uninit]]' cannot be applied to", "union")),
-    ("uninit_with_initializer",
-     _any("cannot be both '[[uninit]]' and have an initializer",
-          "default-initialization of its type")),
-    ("uninit_decl", _any("must be initialized or marked '[[uninit]]'",
-                         "of union type must be initialized")),
-    ("static_runtime_init", _has("requires constant initialization")),
+# Display order of the std::init rules (the ProfileStdInit group in
+# DiagnosticGroups.td). A rule missing here is listed after them; "other" is
+# a profile error without a rule flag.
+RULE_ORDER = [
+    "uninit_decl",
+    "uninit_read",
+    "uninit_write",
+    "ref_to_uninit",
+    "must_init",
+    "ctor_uninit_member",
+    "double_destroy",
+    "destroy_uninit",
+    "static_runtime_init",
+    "uninit_with_initializer",
+    "pointer_marker",
+    "union_marker",
+    "static_marker",
 ]
-
-# Stable order for display (matches _RULES, plus the catch-all).
-RULE_ORDER = [name for name, _ in _RULES] + ["other"]
 
 _LIBS_RE = re.compile(r"(?:^|/)libs/([^/]+)/")
 
 
 def classify_rule(msg):
-    for name, pred in _RULES:
-        if pred(msg):
-            return name
-    return "other"
+    m = _RULE_FLAG_RE.search(msg)
+    return m.group("rule").replace("-", "_") if m else "other"
+
+
+def _rule_display_order(rules):
+    known = [r for r in RULE_ORDER if r in rules]
+    extra = sorted(r for r in rules if r not in RULE_ORDER and r != "other")
+    return known + extra + (["other"] if "other" in rules else [])
 
 
 def _lib_from_path_text(path):
@@ -183,7 +172,7 @@ def parse_log(lines, boost_root=None):
         "libraries": len(by_library),
         "crash_markers": crash_markers,
         "non_profile_errors": non_profile_errors,
-        "by_rule": {r: by_rule.get(r, 0) for r in RULE_ORDER if by_rule.get(r)},
+        "by_rule": {r: by_rule[r] for r in _rule_display_order(by_rule)},
         "by_library": dict(by_library.most_common()),
         "matrix": {lib: dict(counts) for lib, counts in matrix.items()},
         "top_files": by_file.most_common(50),
@@ -248,7 +237,7 @@ def render_markdown(data, top_libraries=20, matrix_libraries=15):
             out.append(f"| `{lib}` | {count} | {_bar(count, maximum)} |\n")
 
     # Rule x library matrix (top libraries as rows, occurring rules as columns).
-    present_rules = [r for r in RULE_ORDER if data["by_rule"].get(r)]
+    present_rules = list(data["by_rule"])
     mlibs = list(data["by_library"].items())[:matrix_libraries]
     if mlibs and present_rules:
         out.append(f"\n### Rule × library (top {len(mlibs)})\n\n")
@@ -324,7 +313,6 @@ th:hover { color:var(--bar); }
 <script id="data" type="application/json">__DATA__</script>
 <script>
 const D = JSON.parse(document.getElementById("data").textContent);
-const RULE_ORDER = __RULE_ORDER__;
 const esc = s => String(s);
 
 document.getElementById("sub").textContent =
@@ -353,8 +341,8 @@ function renderRows(tbodySel, rows, max, cols) {
 }
 
 // Rules table
-const ruleRows = RULE_ORDER.filter(r => D.by_rule[r])
-  .map(r => ({rule:r, count:D.by_rule[r]}));
+const ruleRows = Object.entries(D.by_rule)
+  .map(([rule, count]) => ({rule, count}));
 let ruleMax = Math.max(1, ...ruleRows.map(r => r.count));
 renderRows("#rules", ruleRows.sort((a,b)=>b.count-a.count), ruleMax,
   r => `<td><code>${esc(r.rule)}</code></td><td class="n">${r.count}</td>`);
@@ -377,7 +365,7 @@ document.getElementById("libfilter").oninput = drawLibs;
 drawLibs();
 
 // Rule x library matrix
-const presentRules = RULE_ORDER.filter(r => D.by_rule[r]);
+const presentRules = Object.keys(D.by_rule);
 const mlibs = Object.entries(D.by_library);
 const mhead = document.querySelector("#matrix thead");
 mhead.innerHTML = "<tr><th>Library</th>" +
@@ -400,9 +388,7 @@ def render_html(data):
     # The JSON is embedded in a <script> block; neutralize any "</" that could
     # close it early.
     payload = payload.replace("</", "<\\/")
-    return (_HTML_TEMPLATE
-            .replace("__DATA__", payload)
-            .replace("__RULE_ORDER__", json.dumps(RULE_ORDER)))
+    return _HTML_TEMPLATE.replace("__DATA__", payload)
 
 
 def main(argv=None):
