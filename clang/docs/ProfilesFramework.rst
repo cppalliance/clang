@@ -378,13 +378,86 @@ points to an existing object**, where a pointer is anything that refers
 directly to an object -- a built-in pointer, a reference, an iterator, or a
 class that contains one.
 
-Clang recognizes the profile's name but implements none of its rules.
-``[[profiles::enforce(std::invalidation)]]`` and
-``-fprofiles-enforce=std::invalidation`` draw no unknown-profile warning and
-diagnose nothing, ``-Wprofile-std-invalidation`` names the profile's
-diagnostic group (see `Diagnostic Groups`_), and a
-``[[profiles::suppress(std::invalidation, rule: "...")]]`` draws the
-unknown-rule warning whatever the rule name.
+Clang implements the profile for built-in pointers and references.  A flow
+analysis of each function body follows the objects every pointer and
+reference may designate, with every branch considered taken (the
+invalidation draft §2), and diagnoses a use of a pointer or reference after
+its object ended.  Each rule has a name, so it can be suppressed
+individually with ``[[profiles::suppress(std::invalidation, rule:
+"name")]]`` (see `Suppressing Enforcement`_):
+
+======================== ====================================================
+Rule                     Diagnoses
+======================== ====================================================
+``use_after_delete``     A use of a pointer or reference after a ``delete``,
+                         a deallocation function, a destructor call, or a
+                         placement ``new`` ended its object.
+======================== ====================================================
+
+The analysis runs on every function body Clang analyzes while the profile
+is live -- enforced, or previewed with ``-Wprofile-std-invalidation`` (see
+`Diagnostic Groups`_) -- including template instantiations, lambda bodies,
+and bodies in system headers, whose violations the system-header exemption
+then drops (see `System Headers`_).  It does not analyze coroutine bodies.
+
+
+Uses After Delete
+-----------------
+
+A pointer or reference must not be used after its object was deleted or
+destroyed (rule ``use_after_delete``; the invalidation draft §1, §2;
+P3446R0 §1.2):
+
+.. code-block:: c++
+
+   void f(int x) {
+     int *q = new int{8};
+     delete q;
+     *q = 9;               // error: deleted on every path
+     int *p = new int{7};
+     int *r = p;
+     if (0 < x)
+       delete p;
+     *r = 10;              // error: deleted on some path
+   }
+
+An object ends at a ``delete`` or ``delete[]`` of a pointer to it, at a
+``free`` or ``realloc`` of it, at a direct call of a global
+``operator delete``, at an explicit destructor or pseudo-destructor call
+(``p->~T()``), and at a placement ``new`` into its storage
+(``new (p) T``), whose own result designates the new object.  The
+diagnostic says whether the object ended on every path reaching the use or
+only on some, and a note names the event that ended it.
+
+A *use* is:
+
+- dereferencing a pointer: ``*p``, ``p->m``, ``p[i]``, ``p->*m``, or a
+  member call through ``p->``;
+- evaluating a reference, a reference member, or a reference binding of a
+  structured binding;
+- passing a pointer to a function, or binding a pointer variable to a
+  reference parameter;
+- returning or throwing a pointer or reference;
+- storing a pointer into memory other than an automatic variable of the
+  function.
+
+Copying a pointer into an automatic variable, comparing it, and pointer
+arithmetic are not uses, nor is the operand of a ``delete``-expression,
+``free``, or ``realloc``.  Assigning a new value to a pointer makes it
+usable again; a copy made before the ``delete`` stays dead.
+
+The analysis follows pointers held by automatic variables, by their members
+and elements, and by the members of ``*this``.  It does not follow a pointer
+through a function call: a call's pointer or reference result designates an
+object unrelated to the call's arguments, and no call other than the ones
+listed above ends an object.  ``std::move``, ``std::forward``,
+``std::addressof``, ``std::launder``, ``std::as_const``,
+``std::forward_like``, ``std::move_if_noexcept``, and ``std::to_address``
+pass their argument through.  To the analysis, the elements of an array
+are one object, so after ``delete a[0]`` a use of ``*a[1]`` is diagnosed,
+and so are the objects one ``new``-expression allocates in different
+iterations of a loop.  :doc:`ProfilesFrameworkInternals` lists the profile's
+known gaps.
 
 
 Test Profiles

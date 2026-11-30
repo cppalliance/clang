@@ -14411,4 +14411,13 @@ def err_profile_cfg_hooks_uninit_read : ProfileRule<
 def err_profile_cfg_hooks_test : ProfileRule<
   "test profile fired on a lambda expression under profile '%0'",
   ProfileTestCfgHooksLambda>;
+def err_inval_use_after_delete : ProfileRule<
+  "use of a value bound to %select{%2|an object reached through %2|a "
+  "dynamically allocated object|an object}1 after it %select{was deleted|"
+  "was destroyed|had its storage reused}3 on %select{every|some}4 path "
+  "reaching this point under profile '%0'",
+  ProfileStdInvalidationUseAfterDelete>;
+def note_inval_deleted : Note<"deleted here">;
+def note_inval_destroyed : Note<"destroyed here">;
+def note_inval_storage_reused : Note<"storage reused here">;
 } // end of sema component.

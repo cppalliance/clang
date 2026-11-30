@@ -765,6 +765,179 @@ reason:
 - ``setAllAlwaysAdd``: every expression is an element of its own, in
   evaluation order.
 
-The ``std-invalidation`` statistics (``-print-stats`` in an assertions
-build) count the bodies analyzed and the blocks of their CFGs.
+The library's files follow the stages of the analysis (`The
+std::invalidation Flow Analysis`_):
 
+- ``TypeKinds`` gives each type its kind: what a value of the type can
+  point to.
+- ``Locations`` interns regions and tokens.
+- ``Facts`` defines the facts and the origins they read and write, and the
+  ``BodyContext`` the stages share.
+- ``FactGenerator`` walks the CFG and emits the facts.
+- ``Dataflow.h`` is the forward worklist driver; ``PointsTo`` is the
+  points-to fixpoint on it.
+- ``Checker`` replays the facts and produces the violations.
+- ``InvalidationAnalysis.cpp`` builds the CFG and runs the stages.
+
+The ``std-invalidation`` statistics (``-print-stats`` in an assertions
+build) count the bodies analyzed, the blocks of their CFGs, and the work of
+the analysis: facts, regions, tokens, origins, block visits, kills, the
+origin values the kills poisoned, and the bodies the visit budget stopped.
+``-debug-only=std-invalidation`` prints each body's facts.
+
+
+The std::invalidation Flow Analysis
+===================================
+
+The analysis follows, through one function body, the objects each pointer
+and reference may designate.  Its plumbing is LifetimeSafety's
+(``clang/lib/Analysis/LifetimeSafety`` at ``2549a2c39b4b``): a walk over the
+CFG extracts *facts*, a forward fixpoint computes the state at each block
+entry, and a replay of each block checks the facts that can fail.  ``Utils.h``
+is a copy of LifetimeSafety's, and ``Dataflow.h`` an adaptation of its
+driver; the model is the invalidation draft's.  The analysis considers every
+branch taken and evaluates no condition (the invalidation draft §2: "we
+consider every deletion and every access through a pointer
+unconditional"), so it is a may-analysis: a value holds everything any path
+may give it.
+
+The analysis uses these terms:
+
+*region*
+  An abstract object: a *root* plus a *path* of member steps.  The roots
+  are: an automatic variable or parameter of the body (``Local``); the
+  object a parameter points or refers to on entry (``Param``); a variable of
+  static or thread storage duration (``Static``); a string literal, a
+  ``typeid`` result, or ``__func__`` (``Literal``); the object ``this``
+  points to (``This``); the object an allocating ``new``-expression or a C
+  allocation function creates (``Heap``); the object a call result or an
+  integer-to-pointer conversion designates (``Ret``); and a variable of an
+  enclosing function that a lambda or block body names (``Capture``).  The
+  members of a union share the union's region.  An array element or pointer
+  arithmetic adds no step, so one region stands for every element of an
+  array, and one ``Heap`` region for every object one expression allocates.
+*token*
+  What a value that can hold a pointer holds: a reference to a region,
+  *exact* (the region or a subobject of it) or *approximate* (somewhere in
+  it).  A value is a set of tokens.
+*kill*
+  An event that ends objects.  An *expire* of a region ends it and its
+  subobjects: every token whose target is the region or inside it dies, and
+  so does every approximate token whose target encloses it.
+*poisoned token*
+  A token a kill rewrote; it records the kill.  A kill rewrites the tokens
+  of the values that exist when it happens, and only those: a value formed
+  later from the same region holds a live token.  A value that holds a
+  poisoned token is dead on some path, and on every path when it holds no
+  live token.  A kill adds information and removes none, so the fixpoint
+  stays monotone, and every use a dead value reaches is diagnosed, not only
+  the first.
+*origin*
+  A slot of the state: the value of one expression, or a *cell*.
+*cell*
+  The value stored in a *tracked* region, one whose root is ``Local`` or
+  ``This``.  The other regions are *untracked*: a load from one yields no
+  token, and a store into one changes no cell.
+*local region*
+  A region whose root is ``Local``: it lives no longer than the body.
+*use*
+  A point where a value must be live; :doc:`ProfilesFramework`, "Uses After
+  Delete", lists them.
+
+The stages:
+
+- ``FactGenerator`` visits the reachable blocks in reverse post-order, and
+  each block's elements in evaluation order: ``setAllAlwaysAdd`` makes every
+  expression an element of its own.  Each expression has one origin, shared
+  with the wrappers that pass its value through unchanged (parentheses,
+  full-expressions, ``CXXBindTemporaryExpr``, opaque values, default member
+  initializers, substituted template parameters).  The entry block gets the
+  parameters' cells: a reference parameter designates, and a pointer
+  parameter holds, ``exact(Param(p))``.  A return is checked at its
+  value's own element, because the CFG places the cleanups of the
+  full-expression before the ``ReturnStmt`` element.
+- ``PointsTo`` runs the fixpoint and keeps the state at block entries only:
+  an immutable map from origin to token set.  The cells, and the expression
+  origins a block other than their own reads, are *persistent*; the other
+  origins are block-local and live in a second map that the block's end
+  drops, so a join, the union of the two states, merges only what crosses
+  blocks.
+- ``Checker`` replays each block the fixpoint reached from its entry state.
+  At each use, and at each store into memory that is not local, a value
+  holding a poisoned token is a violation; the note names the earliest kill,
+  by location, among its poisoned tokens, and the subject comes from the
+  poisoned token's root.
+
+Loads and stores:
+
+- A load from a tracked region reads its cell and the cells on the path
+  above it, where a store through an enclosing object or an approximate
+  token lands, and, for a whole aggregate or an approximate token, the
+  cells of all its members.
+- A store replaces a cell's value when it is an initialization or a
+  built-in assignment, and its destination is one exact token whose region
+  is not an array; otherwise it adds to the value.  An automatic variable's
+  initialization always replaces its value.
+- An implicit or defaulted copy or move assignment writes values the
+  analysis does not follow: the destination's cells become empty.
+
+Calls: the analysis does not follow pointers through calls.  A call uses
+each argument that can hold a pointer; its pointer or reference result is
+``exact(Ret(call))``; and it kills nothing, except the calls the analysis
+knows: the C allocation functions create a ``Heap`` region; ``free`` and
+``realloc`` expire their operand's targets, which they do not use, as a
+``delete``-expression does not; a direct call of a global deallocation
+function uses and expires its argument; a destructor or pseudo-destructor
+call expires its object; and ``std::move`` and the other functions listed
+in :doc:`ProfilesFramework` pass their argument through, using nothing.
+
+State hygiene keeps the state proportional to what is live, which keeps the
+cost linear in the body (``safety-profile-invalidation-flow-cost.cpp``):
+
+- An expression origin a block reads that another block set (a ``?:`` arm,
+  or an operand evaluated before a call that can throw ended its block) is
+  cleared after the element that reads it, so an earlier iteration's value
+  never reaches a later join.
+- The cells of a tracked region leave the state when the region expires,
+  after the kill poisons the tokens that point into it, and the cells of a
+  local's members leave it when the local's lifetime begins.
+- The fixpoint stops after 64 block visits per block of the CFG, and the
+  body then gets no diagnostics; the bodies of LLVM's ``lib/Support`` and
+  ``clang/lib/Format`` need at most 6.
+
+
+Known Gaps (std::invalidation)
+==============================
+
+Each entry is a place where ``std::invalidation`` misses a diagnostic the
+invalidation draft or P3446R0 calls for, or reports one they do not.
+
+Missed Diagnostics
+------------------
+
+- Pointers are not followed through calls (`The std::invalidation Flow
+  Analysis`_): a pointer a call returns, or one a call stores through an
+  argument, designates nothing the body knows, and no call other than the
+  known deallocation and destructor calls ends an object.
+- A class object's members get values only from assignments and member
+  initializers that name them; a constructor, an aggregate initialization,
+  or a copy of a class object gives its members no value.
+- A load from untracked memory -- a parameter's pointee, a static, a heap
+  object -- yields no token.
+- A default argument has no CFG element, so its value is not used at the
+  call.
+- Coroutine bodies are not analyzed.
+- A body that exhausts the visit budget gets no diagnostics.
+
+Deliberate Strictnesses
+-----------------------
+
+- One region stands for every element of an array, for every object one
+  expression allocates, and for every result of one call, so a kill of one
+  is a kill of all (the invalidation draft §2's "simple linear flow
+  analysis"; P3446R0 §1.9).
+- A call of a deallocation function on a destroyed object
+  (``p->~T(); ::operator delete(p);``) passes a dead pointer, which is a
+  use.
+- A placement ``new`` ends the object whose storage it reuses, even where
+  [basic.life]p8 makes the old object's pointers refer to the new object.

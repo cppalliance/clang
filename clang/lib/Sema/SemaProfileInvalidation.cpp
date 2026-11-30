@@ -12,16 +12,95 @@
 //===----------------------------------------------------------------------===//
 
 #include "SemaProfileInvalidation.h"
+#include "clang/AST/Decl.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/Analyses/ProfileInvalidation/InvalidationAnalysis.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
+#include "clang/Basic/DiagnosticSema.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Sema/Sema.h"
 #include "clang/Sema/SemaProfiles.h"
+#include "llvm/ADT/STLExtras.h"
 
 using namespace clang;
+using namespace clang::profiles::invalidation;
+
+/// The diagnostic of rule \p R.
+static unsigned getRuleDiagID(Rule R) {
+  switch (R) {
+  case Rule::UseAfterDelete:
+    return diag::err_inval_use_after_delete;
+  }
+  llvm_unreachable("unknown std::invalidation rule");
+}
+
+/// Emit the notes of \p V.
+static void emitNotes(Sema &S, const Violation &V) {
+  for (const Note &N : V.Notes) {
+    switch (N.Kind) {
+    case EventKind::Delete:
+      S.Diag(N.Loc, diag::note_inval_deleted);
+      break;
+    case EventKind::Destroy:
+      S.Diag(N.Loc, diag::note_inval_destroyed);
+      break;
+    case EventKind::StorageReuse:
+      S.Diag(N.Loc, diag::note_inval_storage_reused);
+      break;
+    }
+  }
+}
+
+/// Emit \p V under \p Profile as diagnostic \p DiagID, with its notes.
+static void emitViolation(Sema &S, StringRef Profile, const Violation &V,
+                          unsigned DiagID) {
+  SubjectKind Kind = V.Kind;
+  if (!V.Subject &&
+      (Kind == SubjectKind::Variable || Kind == SubjectKind::ReachedThrough))
+    Kind = SubjectKind::Object;
+  {
+    auto DB = S.Diag(V.Loc, DiagID) << Profile << static_cast<unsigned>(Kind);
+    if (V.Subject)
+      DB << V.Subject;
+    else
+      DB << "";
+    DB << V.Select << (V.EveryPath ? 0u : 1u);
+  }
+  emitNotes(S, V);
+}
 
 void sema::runStdInvalidationChecks(Sema &S, const Decl *D, StringRef Profile) {
   if (!S.Profiles().isProfileLive(Profile))
     return;
+  // Coroutine bodies are not analyzed; see ProfilesFrameworkInternals.rst,
+  // "Known Gaps (std::invalidation)".
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && isa_and_nonnull<CoroutineBodyStmt>(FD->getBody()))
+    return;
   AnalysisDeclContext AC(/*Mgr=*/nullptr, D);
-  profiles::invalidation::analyzeInvalidation(AC);
+  SmallVector<Violation, 4> Violations;
+  analyzeInvalidation(AC, Violations);
+  if (Violations.empty())
+    return;
+
+  // Report in source order, one violation per site and rule. The analysis
+  // produces violations in a deterministic order, which the stable sort
+  // keeps among equal keys.
+  const SourceManager &SM = S.getSourceManager();
+  llvm::stable_sort(Violations, [&](const Violation &A, const Violation &B) {
+    if (A.Loc != B.Loc)
+      return SM.isBeforeInTranslationUnit(A.Loc, B.Loc);
+    return A.R < B.R;
+  });
+  const Violation *Last = nullptr;
+  for (const Violation &V : Violations) {
+    if (Last && Last->Loc == V.Loc && Last->R == V.R)
+      continue;
+    Last = &V;
+    unsigned DiagID = getRuleDiagID(V.R);
+    if (S.Profiles().shouldEmitProfileViolation(Profile, DiagID, V.Loc,
+                                                /*D=*/nullptr,
+                                                /*PostParse=*/true))
+      emitViolation(S, Profile, V, DiagID);
+  }
 }

@@ -8,11 +8,14 @@
 // RUN: %clang_cc1 -fsyntax-only -fprofiles-enforce=std::invalidation -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DLAMBDA %s 2>&1 | FileCheck %s --check-prefix=ONE
 // RUN: %clang_cc1 -fsyntax-only -fprofiles-enforce=std::invalidation -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DGENERIC_LAMBDA %s 2>&1 | FileCheck %s --check-prefix=TWO
 // RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DORDINARY %s 2>&1 | FileCheck %s --check-prefix=NONE
+// RUN: %clang_cc1 -fsyntax-only -fprofiles -Wprofile-std-invalidation -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DORDINARY %s 2>&1 | FileCheck %s --check-prefix=ORDINARY
+// RUN: %clang_cc1 -fsyntax-only -fprofiles -Wprofile-std-invalidation -w -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DORDINARY %s 2>&1 | FileCheck %s --check-prefix=NONE
 
 // The std::invalidation pass analyzes every body in a non-dependent context
 // on a CFG of its own, whatever CFG shape the other analyses use, on the
 // normal, -w, and post-error paths; it never runs while the profile is not
-// live.
+// live. An enforcement or a -W option for the profile's group makes it live,
+// the option only without -w.
 
 // ORDINARY: {{^ *}}1 std-invalidation - Number of bodies the std::invalidation analysis ran on
 // ORDINARY: {{^ *}}4 std-invalidation - Number of CFG blocks the std::invalidation analysis built

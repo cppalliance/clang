@@ -1,0 +1,139 @@
+//===--- Checker.cpp - std::invalidation violation checker ----------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+/// \file
+/// The replay that turns the std::invalidation points-to states into
+/// violations.
+///
+//===----------------------------------------------------------------------===//
+
+#include "Checker.h"
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Expr.h"
+#include "clang/Basic/SourceManager.h"
+
+using namespace clang;
+
+namespace clang::profiles::invalidation::detail {
+
+namespace {
+
+/// The replay of one body's facts.
+class Checker {
+  PointsToAnalysis &PT;
+  BodyContext &Ctx;
+  const SourceManager &SM;
+  SmallVectorImpl<Violation> &Out;
+
+  /// Name the object region \p R belongs to in \p V.
+  void setSubject(RegionID R, Violation &V) const;
+  /// Report a use at \p Site of the value \p Set if it holds a poisoned
+  /// token.
+  void checkValue(TokenSet Set, const Expr *Site);
+  void checkStore(const PointsToState &S, const Fact &F);
+
+public:
+  Checker(PointsToAnalysis &PT, BodyContext &Ctx,
+          SmallVectorImpl<Violation> &Out)
+      : PT(PT), Ctx(Ctx), SM(Ctx.AST.getSourceManager()), Out(Out) {}
+
+  void replay(const CFG &Cfg);
+};
+
+} // namespace
+
+void Checker::setSubject(RegionID R, Violation &V) const {
+  const Locations &Locs = Ctx.Locs;
+  RegionID Root = Locs.region(R).RootRegion;
+  switch (Locs.region(Root).Root) {
+  case RootKind::Local:
+  case RootKind::Static:
+  case RootKind::Capture:
+    V.Kind = SubjectKind::Variable;
+    V.Subject = Locs.getRootDecl(Root);
+    return;
+  case RootKind::Param:
+    V.Kind = SubjectKind::ReachedThrough;
+    V.Subject = Locs.getRootDecl(Root);
+    return;
+  case RootKind::Heap:
+    V.Kind = SubjectKind::Heap;
+    return;
+  case RootKind::Literal:
+  case RootKind::This:
+  case RootKind::Ret:
+    V.Kind = SubjectKind::Object;
+    return;
+  }
+}
+
+void Checker::checkValue(TokenSet Set, const Expr *Site) {
+  const Fact *Event = nullptr;
+  TokenID Poisoned;
+  bool AnyLive = false;
+  for (TokenID T : Set) {
+    const Token &Tk = Ctx.Locs.token(T);
+    if (!Tk.Poison) {
+      AnyLive = true;
+      continue;
+    }
+    // The note names the earliest kill, by location, of the ones that reach
+    // this use.
+    const Fact &Ev = Ctx.Facts.get(Tk.Poison - 1);
+    if (!Event || SM.isBeforeInTranslationUnit(Ev.Loc, Event->Loc) ||
+        (Ev.Loc == Event->Loc && Ev.ID < Event->ID)) {
+      Event = &Ev;
+      Poisoned = T;
+    }
+  }
+  if (!Event)
+    return;
+  Violation V;
+  V.R = Rule::UseAfterDelete;
+  V.Loc = Site->getExprLoc();
+  V.Select = static_cast<unsigned>(Event->Event);
+  V.EveryPath = !AnyLive;
+  setSubject(Ctx.Locs.token(Poisoned).Target, V);
+  V.Notes.push_back({Event->Event, Event->Loc, Event->Decl});
+  Out.push_back(std::move(V));
+}
+
+void Checker::checkStore(const PointsToState &S, const Fact &F) {
+  // Storing into memory the analysis does not track, or that outlives the
+  // body, uses the stored value.
+  bool UsesValue = false;
+  for (TokenID T : PT.getSet(S, F.Dst))
+    if (!Ctx.Locs.isLocal(Ctx.Locs.token(T).Target))
+      UsesValue = true;
+  if (UsesValue)
+    checkValue(PT.getSet(S, F.Src), F.E);
+}
+
+void Checker::replay(const CFG &Cfg) {
+  PT.Replaying = true;
+  for (const CFGBlock *B : Cfg) {
+    std::optional<PointsToState> In = PT.getInState(B);
+    if (!In)
+      continue;
+    PointsToState S = *In;
+    for (const Fact *F : Ctx.Facts.getFacts(B)) {
+      if (F->Kind == FactKind::Use)
+        checkValue(PT.getSet(S, F->Src), F->E);
+      else if (F->Kind == FactKind::Store)
+        checkStore(S, *F);
+      S = PT.transfer(S, *F);
+    }
+  }
+  PT.Replaying = false;
+}
+
+void checkViolations(PointsToAnalysis &PT, BodyContext &Ctx, const CFG &Cfg,
+                     SmallVectorImpl<Violation> &Out) {
+  Checker(PT, Ctx, Out).replay(Cfg);
+}
+
+} // namespace clang::profiles::invalidation::detail
