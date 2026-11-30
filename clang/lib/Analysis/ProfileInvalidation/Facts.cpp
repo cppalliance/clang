@@ -92,6 +92,9 @@ static void printRegion(raw_ostream &OS, const Locations &Locs, RegionID R) {
     printRegion(OS, Locs, Rg.Parent);
     OS << ')';
     return;
+  case RootKind::Temp:
+    OS << "Temp#" << R.Value;
+    return;
   }
   if (const NamedDecl *D = Locs.getRootDecl(R))
     OS << '(' << D->getName() << ')';
@@ -155,6 +158,13 @@ void dumpFact(raw_ostream &OS, const BodyContext &Ctx, const Fact &F) {
   case FactKind::Expire:
     OS << "Expire ";
     Origin(F.Src);
+    break;
+  case FactKind::ExpireRoot:
+    OS << "ExpireRoot ";
+    if (RegionID R = Ctx.Locs.findRoot(F.Root, F.Key))
+      printRegion(OS, Ctx.Locs, R);
+    else
+      OS << "(unnamed)";
     break;
   case FactKind::Reset:
     OS << "Reset ";

@@ -20,6 +20,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/ParentMap.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/Analyses/PostOrderCFGView.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
@@ -68,6 +69,14 @@ class Generator {
   llvm::DenseSet<const ReturnStmt *> ReturnsDone;
   /// The members of *this the body names, whose cells the entry block seeds.
   llvm::SetVector<RegionID> ThisMembers;
+  /// The handler of each exception variable.
+  llvm::DenseMap<const VarDecl *, const CXXCatchStmt *> HandlerOf;
+  /// The handler blocks, in visiting order.
+  SmallVector<std::pair<const CFGBlock *, const CXXCatchStmt *>, 2> Handlers;
+  /// The temporaries each variable's initializer extends to its lifetime.
+  llvm::DenseMap<const VarDecl *,
+                 SmallVector<const MaterializeTemporaryExpr *, 1>>
+      Extended;
 
   /// The expression whose origin stands for \p E: the expression without the
   /// wrappers that pass its value through unchanged.
@@ -126,6 +135,15 @@ class Generator {
     F.Loc = Loc;
     F.Decl = Decl;
   }
+  void expireRoot(RootKind Root, const void *Key, EventKind Event,
+                  SourceLocation Loc, const NamedDecl *Decl = nullptr) {
+    Fact &F = emit(FactKind::ExpireRoot);
+    F.Root = Root;
+    F.Key = Key;
+    F.Event = Event;
+    F.Loc = Loc;
+    F.Decl = Decl;
+  }
   void reset(RegionID R) {
     Fact &F = emit(FactKind::Reset);
     F.Reg = R;
@@ -167,6 +185,8 @@ class Generator {
   void visitCast(const CastExpr *CE);
   void visitInitList(const Expr *E, ArrayRef<Expr *> Inits, bool Transparent);
   void visitNew(const CXXNewExpr *NE);
+  void visitTemporary(const MaterializeTemporaryExpr *MTE);
+  void visitCompoundLiteral(const CompoundLiteralExpr *CLE);
   void visitCall(const Expr *E);
   /// Handle the calls whose callee the analysis knows; false for any other.
   bool visitKnownCall(const Expr *E, const CallParts &CP);
@@ -177,6 +197,12 @@ class Generator {
   void visitReturn(const ReturnStmt *RS);
   void visitThrow(const CXXThrowExpr *TE);
   void visitInitializer(const CXXCtorInitializer *I);
+  void visitHandler(const CXXCatchStmt *CS);
+  /// The temporaries \p V's initializer extends to \p V's lifetime.
+  ArrayRef<const MaterializeTemporaryExpr *> getExtended(const VarDecl *V);
+  void visitLifetimeEnds(const CFGLifetimeEnds &LE);
+  void visitCleanup(const CFGFullExprCleanup &C);
+  void enterHandlers();
   void visitElement(const CFGElement &El);
   void visitBlock(const CFGBlock *B);
   void seedEntry();
@@ -588,6 +614,33 @@ void Generator::visitNew(const CXXNewExpr *NE) {
     store(O, value(Init), /*Strong=*/true, Init);
 }
 
+void Generator::visitTemporary(const MaterializeTemporaryExpr *MTE) {
+  const Expr *Sub = MTE->getSubExpr();
+  if (MTE->getStorageDuration() == SD_Static ||
+      MTE->getStorageDuration() == SD_Thread) {
+    issue(def(MTE), exact(root(RootKind::Literal, nullptr, QualType())));
+    return;
+  }
+  RegionID R = root(RootKind::Temp, MTE, MTE->getType());
+  if (Sub->getType()->isReferenceType() || isPointerCapable(Sub->getType()))
+    copy(Ctx.Origins.getCell(R), value(Sub));
+  issue(def(MTE), exact(R));
+}
+
+void Generator::visitCompoundLiteral(const CompoundLiteralExpr *CLE) {
+  const Expr *Init = CLE->getInitializer();
+  if (!CLE->isGLValue()) {
+    if (isPointerCapable(CLE->getType()))
+      copy(def(CLE), value(Init));
+    return;
+  }
+  RegionID R = CLE->isFileScope() ? root(RootKind::Literal, nullptr, QualType())
+                                  : root(RootKind::Temp, CLE, CLE->getType());
+  if (!CLE->isFileScope() && isPointerCapable(CLE->getType()))
+    copy(Ctx.Origins.getCell(R), value(Init));
+  issue(def(CLE), exact(R));
+}
+
 /// True if \p FD is the C library function \p Name: a function of that name
 /// with C language linkage, or declared in the global namespace or in std.
 static bool isCLibraryFunction(const FunctionDecl *FD, StringRef Name) {
@@ -798,6 +851,10 @@ void Generator::visitExpr(const Expr *E) {
   case Stmt::CXXUuidofExprClass:
     issue(def(E), exact(root(RootKind::Literal, nullptr, QualType())));
     return;
+  case Stmt::MaterializeTemporaryExprClass:
+    return visitTemporary(cast<MaterializeTemporaryExpr>(E));
+  case Stmt::CompoundLiteralExprClass:
+    return visitCompoundLiteral(cast<CompoundLiteralExpr>(E));
   case Stmt::CXXNewExprClass:
     return visitNew(cast<CXXNewExpr>(E));
   case Stmt::CXXDeleteExprClass: {
@@ -897,6 +954,94 @@ void Generator::visitInitializer(const CXXCtorInitializer *I) {
   store(Loc, Ref ? get(Init) : value(Init), /*Strong=*/true, Init);
 }
 
+void Generator::visitHandler(const CXXCatchStmt *CS) {
+  // A reference exception variable designates the exception object, which
+  // lives until the variable's lifetime ends.
+  const VarDecl *V = CS->getExceptionDecl();
+  if (!V || !V->getType()->isReferenceType())
+    return;
+  RegionID Obj = root(RootKind::Temp, CS, V->getType().getNonReferenceType());
+  issue(Ctx.Origins.getCell(root(RootKind::Local, V, V->getType())),
+        exact(Obj));
+}
+
+ArrayRef<const MaterializeTemporaryExpr *>
+Generator::getExtended(const VarDecl *V) {
+  auto [It, Inserted] = Extended.try_emplace(V);
+  if (Inserted && V->getInit()) {
+    SmallVector<const Stmt *, 16> Worklist{V->getInit()};
+    while (!Worklist.empty()) {
+      const Stmt *S = Worklist.pop_back_val();
+      if (!S || isa<LambdaExpr, BlockExpr>(S))
+        continue;
+      if (const auto *MTE = dyn_cast<MaterializeTemporaryExpr>(S);
+          MTE && MTE->getExtendingDecl() == V &&
+          MTE->getStorageDuration() == SD_Automatic)
+        It->second.push_back(MTE);
+      for (const Stmt *Child : S->children())
+        Worklist.push_back(Child);
+    }
+  }
+  return It->second;
+}
+
+void Generator::visitLifetimeEnds(const CFGLifetimeEnds &LE) {
+  const VarDecl *V = LE.getVarDecl();
+  if (!V || !V->hasLocalStorage())
+    return;
+  SourceLocation Loc = LE.getTriggerStmt()->getEndLoc();
+  expireRoot(RootKind::Local, V, EventKind::ScopeEnd, Loc, V);
+  for (const MaterializeTemporaryExpr *MTE : getExtended(V))
+    expireRoot(RootKind::Temp, MTE, EventKind::ScopeEnd, Loc, V);
+  if (const CXXCatchStmt *CS = HandlerOf.lookup(V))
+    expireRoot(RootKind::Temp, CS, EventKind::ScopeEnd, Loc, V);
+}
+
+void Generator::visitCleanup(const CFGFullExprCleanup &C) {
+  for (const MaterializeTemporaryExpr *MTE : C.getExpiringMTEs())
+    if (!MTE->getExtendingDecl() &&
+        MTE->getStorageDuration() == SD_FullExpression)
+      expireRoot(RootKind::Temp, MTE, EventKind::FullExprEnd,
+                 C.getCleanupLoc());
+}
+
+void Generator::enterHandlers() {
+  // Entering a handler ends every automatic object of its try block: the
+  // exception edges that reach it skip their lifetime ends.
+  for (auto [B, CS] : Handlers) {
+    const auto *Try =
+        dyn_cast_or_null<CXXTryStmt>(AC.getParentMap().getParent(CS));
+    if (!Try)
+      continue;
+    Cur.clear();
+    CurBlock = B->getBlockID();
+    SourceLocation Loc = CS->getCatchLoc();
+    SmallVector<const Stmt *, 32> Worklist{Try->getTryBlock()};
+    while (!Worklist.empty()) {
+      const Stmt *S = Worklist.pop_back_val();
+      if (!S || isa<LambdaExpr, BlockExpr>(S))
+        continue;
+      if (const auto *DS = dyn_cast<DeclStmt>(S)) {
+        for (const Decl *Dc : DS->decls())
+          if (const auto *V = dyn_cast<VarDecl>(Dc); V && V->hasLocalStorage())
+            expireRoot(RootKind::Local, V, EventKind::HandlerEntry, Loc, V);
+      } else if (const auto *MTE = dyn_cast<MaterializeTemporaryExpr>(S)) {
+        if (MTE->getStorageDuration() == SD_FullExpression ||
+            MTE->getStorageDuration() == SD_Automatic)
+          expireRoot(RootKind::Temp, MTE, EventKind::HandlerEntry, Loc);
+      } else if (const auto *Inner = dyn_cast<CXXCatchStmt>(S)) {
+        if (const VarDecl *V = Inner->getExceptionDecl())
+          expireRoot(RootKind::Local, V, EventKind::HandlerEntry, Loc, V);
+        expireRoot(RootKind::Temp, Inner, EventKind::HandlerEntry, Loc);
+      }
+      for (const Stmt *Child : S->children())
+        Worklist.push_back(Child);
+    }
+    auto &Facts = Ctx.Facts.getBlockFacts(B->getBlockID());
+    Facts.insert(Facts.begin(), Cur.begin(), Cur.end());
+  }
+}
+
 void Generator::visitElement(const CFGElement &El) {
   if (std::optional<CFGStmt> CS = El.getAs<CFGStmt>()) {
     const Stmt *S = CS->getStmt();
@@ -911,9 +1056,16 @@ void Generator::visitElement(const CFGElement &El) {
       visitDeclStmt(DS);
     } else if (const auto *RS = dyn_cast<ReturnStmt>(S)) {
       visitReturn(RS);
+    } else if (const auto *CS = dyn_cast<CXXCatchStmt>(S)) {
+      visitHandler(CS);
     }
   } else if (std::optional<CFGInitializer> I = El.getAs<CFGInitializer>()) {
     visitInitializer(I->getInitializer());
+  } else if (std::optional<CFGLifetimeEnds> LE = El.getAs<CFGLifetimeEnds>()) {
+    visitLifetimeEnds(*LE);
+  } else if (std::optional<CFGFullExprCleanup> C =
+                 El.getAs<CFGFullExprCleanup>()) {
+    visitCleanup(*C);
   }
   // A value another block set is consumed here; clearing it keeps the value
   // of an earlier iteration from reaching a later join.
@@ -925,6 +1077,8 @@ void Generator::visitElement(const CFGElement &El) {
 void Generator::visitBlock(const CFGBlock *B) {
   Cur.clear();
   CurBlock = B->getBlockID();
+  if (const auto *CS = dyn_cast_or_null<CXXCatchStmt>(B->getLabel()))
+    Handlers.push_back({B, CS});
   for (const CFGElement &El : *B)
     visitElement(El);
   Ctx.Facts.getBlockFacts(B->getBlockID()).append(Cur.begin(), Cur.end());
@@ -1002,12 +1156,17 @@ void Generator::run() {
       if (const auto *RS = dyn_cast<ReturnStmt>(S))
         if (const Expr *RV = RS->getRetValue())
           ReturnOf[canon(RV)] = RS;
+      if (const auto *CS = dyn_cast<CXXCatchStmt>(S))
+        if (const VarDecl *V = CS->getExceptionDecl();
+            V && V->getType()->isReferenceType())
+          HandlerOf[V] = CS;
       for (const Stmt *Child : S->children())
         Worklist.push_back(Child);
     }
   }
   for (const CFGBlock *B : *AC.getAnalysis<PostOrderCFGView>())
     visitBlock(B);
+  enterHandlers();
   seedEntry();
   markPersistentOrigins();
 }

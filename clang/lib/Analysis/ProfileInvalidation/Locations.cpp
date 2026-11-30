@@ -52,6 +52,12 @@ RegionID Locations::getRoot(RootKind K, const void *Key, QualType Ty) {
   return intern(R, static_cast<unsigned>(K), Key);
 }
 
+RegionID Locations::findRoot(RootKind K, const void *Key) const {
+  auto It = RegionMap.find(std::make_tuple(static_cast<unsigned>(K), Key, 0u,
+                                           static_cast<const void *>(nullptr)));
+  return It == RegionMap.end() ? RegionID{} : It->second;
+}
+
 RegionID Locations::getField(RegionID Base, const FieldDecl *F) {
   if (F->getParent()->isUnion())
     return Base;
@@ -130,6 +136,7 @@ bool Locations::extends(RegionID P, RegionID Q) const {
 bool Locations::isTracked(RegionID R) const {
   switch (region(R).Root) {
   case RootKind::Local:
+  case RootKind::Temp:
   case RootKind::This:
     return true;
   default:
@@ -138,7 +145,8 @@ bool Locations::isTracked(RegionID R) const {
 }
 
 bool Locations::isLocal(RegionID R) const {
-  return region(R).Root == RootKind::Local;
+  RootKind K = region(R).Root;
+  return K == RootKind::Local || K == RootKind::Temp;
 }
 
 const NamedDecl *Locations::getReachedThrough(RegionID R) const {

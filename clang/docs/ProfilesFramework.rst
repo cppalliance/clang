@@ -392,6 +392,8 @@ Rule                     Diagnoses
 ``use_after_delete``     A use of a pointer or reference after a ``delete``,
                          a deallocation function, a destructor call, or a
                          placement ``new`` ended its object.
+``use_after_scope``      A use of a pointer or reference after its object's
+                         scope or full-expression ended.
 ======================== ====================================================
 
 The analysis runs on every function body Clang analyzes while the profile
@@ -401,8 +403,8 @@ and bodies in system headers, whose violations the system-header exemption
 then drops (see `System Headers`_).  It does not analyze coroutine bodies.
 
 
-Uses After Delete
------------------
+Uses of Dead Pointers
+---------------------
 
 A pointer or reference must not be used after its object was deleted or
 destroyed (rule ``use_after_delete``; the invalidation draft §1, §2;
@@ -425,11 +427,37 @@ An object ends at a ``delete`` or ``delete[]`` of a pointer to it, at a
 ``free`` or ``realloc`` of it, at a direct call of a global
 ``operator delete``, at an explicit destructor or pseudo-destructor call
 (``p->~T()``), and at a placement ``new`` into its storage
-(``new (p) T``), whose own result designates the new object.  The
-diagnostic says whether the object ended on every path reaching the use or
-only on some, and a note names the event that ended it.
+(``new (p) T``), whose own result designates the new object.
 
-A *use* is:
+Nor must it be used after its object's lifetime ended with its scope or its
+full-expression (rule ``use_after_scope``; P3446R0 §1.3):
+
+.. code-block:: c++
+
+   void g(const int &n) {
+     int *p = nullptr;
+     {
+       int x = 7;
+       p = &x;
+     }
+     *p = 9;               // error: 'x' ended on every path
+     const int *q = &static_cast<const int &>(n + 1);
+     int v = *q;           // error: the temporary ended with its
+                           // full-expression
+   }
+
+An automatic variable ends where control leaves its scope -- at the end of
+its block, or at a ``return``, ``break``, ``continue``, or ``goto`` out of
+it -- and a variable of a loop body at the end of each iteration.  A
+temporary ends at the end of its full-expression, unless a reference binding
+extends it to the reference's lifetime; whether a temporary of a range-based
+``for`` loop's initializer is extended follows the language mode (C++23
+extends all of them).  Entering an exception handler ends every automatic
+object of its ``try`` block, which the exception left, and a handler's
+exception object ends with the handler's variable.
+
+The diagnostic says whether the object ended on every path reaching the use
+or only on some, and a note names the event that ended it.  A *use* is:
 
 - dereferencing a pointer: ``*p``, ``p->m``, ``p[i]``, ``p->*m``, or a
   member call through ``p->``;
@@ -444,22 +472,25 @@ A *use* is:
 Copying a pointer into an automatic variable, comparing it, and pointer
 arithmetic are not uses, nor is the operand of a ``delete``-expression,
 ``free``, or ``realloc``.  Assigning a new value to a pointer makes it
-usable again; a copy made before the ``delete`` stays dead.
+usable again; a copy made before the object ended stays dead.
+
+
+What the Analysis Follows
+-------------------------
 
 The analysis follows pointers held by automatic variables, by their members
 and elements, and by the members of ``*this``, and pointers loaded through
 other pointers (``**pp``, ``p->next``), including from the pointees of
-parameters and from statics.  It does not follow a pointer
-through a function call: a call's pointer or reference result designates an
-object unrelated to the call's arguments, and no call other than the ones
-listed above ends an object.  ``std::move``, ``std::forward``,
-``std::addressof``, ``std::launder``, ``std::as_const``,
-``std::forward_like``, ``std::move_if_noexcept``, and ``std::to_address``
-pass their argument through.  To the analysis, the elements of an array
-are one object, so after ``delete a[0]`` a use of ``*a[1]`` is diagnosed,
-and so are the objects one ``new``-expression allocates in different
-iterations of a loop.  :doc:`ProfilesFrameworkInternals` lists the profile's
-known gaps.
+parameters and from statics.  It does not follow a pointer through a
+function call: a call's pointer or reference result designates an object
+unrelated to the call's arguments, and no call other than the ones listed
+above ends an object.  ``std::move``, ``std::forward``, ``std::addressof``,
+``std::launder``, ``std::as_const``, ``std::forward_like``,
+``std::move_if_noexcept``, and ``std::to_address`` pass their argument
+through.  To the analysis, the elements of an array are one object, so
+after ``delete a[0]`` a use of ``*a[1]`` is diagnosed, and so are the
+objects one ``new``-expression allocates in different iterations of a loop.
+:doc:`ProfilesFrameworkInternals` lists the profile's known gaps.
 
 
 Test Profiles

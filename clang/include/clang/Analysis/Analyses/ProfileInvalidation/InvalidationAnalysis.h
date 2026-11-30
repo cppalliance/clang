@@ -32,6 +32,9 @@ namespace profiles::invalidation {
 enum class Rule : uint8_t {
   /// A use of a value bound to a deleted or destroyed object.
   UseAfterDelete,
+  /// A use of a value bound to an object whose lifetime ended with its
+  /// scope or its full-expression.
+  UseAfterScope,
 };
 
 /// An event that ends an object's life.
@@ -42,6 +45,14 @@ enum class EventKind : uint8_t {
   Destroy,
   /// A placement new-expression that reuses the object's storage.
   StorageReuse,
+  /// The end of an automatic object's scope (Note::Decl: the variable whose
+  /// lifetime ends).
+  ScopeEnd,
+  /// The end of a temporary's full-expression.
+  FullExprEnd,
+  /// The entry to an exception handler, which ends the objects of its try
+  /// block (Note::Decl: the variable, if any).
+  HandlerEntry,
 };
 
 /// How a violation names the object it is about.
@@ -55,6 +66,8 @@ enum class SubjectKind : uint8_t {
   Heap,
   /// Any other object.
   Object,
+  /// A temporary object, or an exception object.
+  Temporary,
 };
 
 /// A note attached to a violation: the event behind it.

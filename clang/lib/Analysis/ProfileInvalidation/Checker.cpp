@@ -64,6 +64,9 @@ void Checker::setSubject(RegionID R, Violation &V) const {
   case RootKind::Heap:
     V.Kind = SubjectKind::Heap;
     return;
+  case RootKind::Temp:
+    V.Kind = SubjectKind::Temporary;
+    return;
   case RootKind::Literal:
   case RootKind::This:
   case RootKind::Ret:
@@ -94,9 +97,25 @@ void Checker::checkValue(TokenSet Set, const Expr *Site) {
   if (!Event)
     return;
   Violation V;
-  V.R = Rule::UseAfterDelete;
+  switch (Event->Event) {
+  case EventKind::Delete:
+  case EventKind::Destroy:
+  case EventKind::StorageReuse:
+    V.R = Rule::UseAfterDelete;
+    V.Select = static_cast<unsigned>(Event->Event) -
+               static_cast<unsigned>(EventKind::Delete);
+    break;
+  case EventKind::ScopeEnd:
+  case EventKind::HandlerEntry:
+    V.R = Rule::UseAfterScope;
+    V.Select = 0;
+    break;
+  case EventKind::FullExprEnd:
+    V.R = Rule::UseAfterScope;
+    V.Select = 1;
+    break;
+  }
   V.Loc = Site->getExprLoc();
-  V.Select = static_cast<unsigned>(Event->Event);
   V.EveryPath = !AnyLive;
   setSubject(Ctx.Locs.token(Poisoned).Target, V);
   V.Notes.push_back({Event->Event, Event->Loc, Event->Decl});

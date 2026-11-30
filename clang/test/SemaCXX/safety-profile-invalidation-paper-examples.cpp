@@ -68,6 +68,20 @@ void p12_f(int x) {
     *p = 1; // expected-error {{after it was deleted on some path}}
 }
 
+// P3446R0 §1.3
+void p13_f() {
+  int *p = nullptr;
+  int *q = nullptr;
+  {
+    int x = 7;
+    p = &x;
+    if (x)
+      q = &x;
+  } // expected-note 2 {{lifetime of 'x' ends here}}
+  *p = 9; // expected-error {{use of a value bound to 'x' after its lifetime ended on every path}}
+  *q = 7; // expected-error {{use of a value bound to 'x' after its lifetime ended on every path}}
+}
+
 // P3446R0 §2.2; the second **pp, through a null pointer, is not diagnosed:
 // null pointers are another profile's concern (the invalidation draft §11)
 void sink(int);

@@ -62,6 +62,10 @@ enum class RootKind : uint8_t {
   /// The object a load from an untracked region designates (key: none; the
   /// parent is the region loaded from).
   Ld,
+  /// A temporary object (key: the MaterializeTemporaryExpr), the object of a
+  /// compound literal (key: the CompoundLiteralExpr), or a handler's
+  /// exception object (key: the CXXCatchStmt).
+  Temp,
 };
 
 /// The step from a region's parent to the region.
@@ -141,6 +145,8 @@ public:
 
   /// The root region of kind \p K for \p Key, whose object has type \p Ty.
   RegionID getRoot(RootKind K, const void *Key, QualType Ty);
+  /// The root region of kind \p K for \p Key, or none if no fact named it.
+  RegionID findRoot(RootKind K, const void *Key) const;
   /// The region of member \p F of the object of \p Base. The members of a
   /// union share the union's region.
   RegionID getField(RegionID Base, const FieldDecl *F);
@@ -161,10 +167,10 @@ public:
   /// True if \p P is \p Q or a subobject of \p Q.
   bool extends(RegionID P, RegionID Q) const;
   /// True if the analysis tracks the values stored in \p R: its root is a
-  /// local or \c *this.
+  /// local, a temporary, or \c *this.
   bool isTracked(RegionID R) const;
-  /// True if \p R lives only as long as the analyzed body: its root is a
-  /// local.
+  /// True if \p R lives no longer than the analyzed body: its root is a
+  /// local or a temporary.
   bool isLocal(RegionID R) const;
   /// The declaration that names \p R's root, if any.
   const NamedDecl *getRootDecl(RegionID R) const;

@@ -30,6 +30,8 @@ static unsigned getRuleDiagID(Rule R) {
   switch (R) {
   case Rule::UseAfterDelete:
     return diag::err_inval_use_after_delete;
+  case Rule::UseAfterScope:
+    return diag::err_inval_use_after_scope;
   }
   llvm_unreachable("unknown std::invalidation rule");
 }
@@ -46,6 +48,18 @@ static void emitNotes(Sema &S, const Violation &V) {
       break;
     case EventKind::StorageReuse:
       S.Diag(N.Loc, diag::note_inval_storage_reused);
+      break;
+    case EventKind::ScopeEnd:
+      S.Diag(N.Loc, diag::note_inval_lifetime_ends) << N.Decl;
+      break;
+    case EventKind::FullExprEnd:
+      S.Diag(N.Loc, diag::note_inval_temporary_destroyed);
+      break;
+    case EventKind::HandlerEntry:
+      if (N.Decl)
+        S.Diag(N.Loc, diag::note_inval_handler_entry) << N.Decl;
+      else
+        S.Diag(N.Loc, diag::note_inval_handler_entry_temporary);
       break;
     }
   }

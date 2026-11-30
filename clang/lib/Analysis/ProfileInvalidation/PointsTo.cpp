@@ -253,6 +253,14 @@ PointsToState PointsToAnalysis::transfer(PointsToState S, const Fact &F) {
         resetCells(S, R);
     return S;
   }
+  case FactKind::ExpireRoot: {
+    RegionID R = Ctx.Locs.findRoot(F.Root, F.Key);
+    if (!R)
+      return S;
+    S = expire(S, R, F.ID);
+    resetCells(S, R);
+    return S;
+  }
   case FactKind::Reset:
     resetCells(S, F.Reg);
     return S;

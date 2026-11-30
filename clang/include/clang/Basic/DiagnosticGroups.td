@@ -2035,8 +2035,11 @@ def ProfileTestArithZeroDivide : ProfileRuleGroup<"test::arith", "zero_divide">;
 def ProfileTestArith : ProfileGroup<"test::arith", [ProfileTestArithZeroDivide]>;
 def ProfileStdInvalidationUseAfterDelete
     : ProfileRuleGroup<"std::invalidation", "use_after_delete">;
+def ProfileStdInvalidationUseAfterScope
+    : ProfileRuleGroup<"std::invalidation", "use_after_scope">;
 def ProfileStdInvalidation
-    : ProfileGroup<"std::invalidation", [ProfileStdInvalidationUseAfterDelete]>;
+    : ProfileGroup<"std::invalidation", [ProfileStdInvalidationUseAfterDelete,
+                                         ProfileStdInvalidationUseAfterScope]>;
 def Profiles : DiagGroup<"profiles", [ProfileTestTypeCast, ProfileTestUninitRead,
                                       ProfileTestCfgHooks, ProfileTestClassFinal,
                                       ProfileTestCtorFinal, ProfileTestArith,

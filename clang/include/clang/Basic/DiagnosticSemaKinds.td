@@ -14413,11 +14413,24 @@ def err_profile_cfg_hooks_test : ProfileRule<
   ProfileTestCfgHooksLambda>;
 def err_inval_use_after_delete : ProfileRule<
   "use of a value bound to %select{%2|an object reached through %2|a "
-  "dynamically allocated object|an object}1 after it %select{was deleted|"
-  "was destroyed|had its storage reused}3 on %select{every|some}4 path "
-  "reaching this point under profile '%0'",
+  "dynamically allocated object|an object|a temporary object}1 after it "
+  "%select{was deleted|was destroyed|had its storage reused}3 on "
+  "%select{every|some}4 path reaching this point under profile '%0'",
   ProfileStdInvalidationUseAfterDelete>;
+def err_inval_use_after_scope : ProfileRule<
+  "use of a value bound to %select{%2|an object reached through %2|a "
+  "dynamically allocated object|an object|a temporary object}1 after "
+  "%select{its lifetime ended|it was destroyed at the end of its "
+  "full-expression}3 on %select{every|some}4 path reaching this point under "
+  "profile '%0'",
+  ProfileStdInvalidationUseAfterScope>;
 def note_inval_deleted : Note<"deleted here">;
 def note_inval_destroyed : Note<"destroyed here">;
 def note_inval_storage_reused : Note<"storage reused here">;
+def note_inval_lifetime_ends : Note<"lifetime of %0 ends here">;
+def note_inval_temporary_destroyed : Note<"temporary is destroyed here">;
+def note_inval_handler_entry : Note<
+  "lifetime of %0 ends when this handler is entered">;
+def note_inval_handler_entry_temporary : Note<
+  "temporary is destroyed when this handler is entered">;
 } // end of sema component.

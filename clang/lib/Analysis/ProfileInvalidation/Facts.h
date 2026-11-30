@@ -90,6 +90,9 @@ enum class FactKind : uint8_t {
   Store,
   /// The objects \c Src designates die (\c Event, at \c Loc).
   Expire,
+  /// The root region of kind \c Root for \c Key dies, if a fact named it
+  /// (\c Event, at \c Loc).
+  ExpireRoot,
   /// The cells of region \c Reg and its members leave the state: the
   /// object's lifetime begins, or ends.
   Reset,
@@ -112,6 +115,9 @@ struct Fact {
   OriginID Src;
   TokenID Tok;
   RegionID Reg;
+  /// The root of an ExpireRoot.
+  RootKind Root = RootKind::Local;
+  const void *Key = nullptr;
   const FieldDecl *Field = nullptr;
   /// Issue, Copy, Field, and Load replace \c Dst's value instead of adding
   /// to it.
@@ -121,11 +127,11 @@ struct Fact {
   /// Store may replace the stored value: an initialization or a built-in
   /// assignment.
   bool Strong = false;
-  /// The event of an Expire.
+  /// The event of an Expire or ExpireRoot.
   EventKind Event = EventKind::Delete;
-  /// The location of an Expire's event.
+  /// The location of the event.
   SourceLocation Loc;
-  /// The declaration an Expire's note names, if any.
+  /// The declaration the event's note names, if any.
   const NamedDecl *Decl = nullptr;
   /// The site of a Use or Store.
   const Expr *E = nullptr;

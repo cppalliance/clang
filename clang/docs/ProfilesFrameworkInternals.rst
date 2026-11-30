@@ -812,11 +812,13 @@ The analysis uses these terms:
   points to (``This``); the object an allocating ``new``-expression or a C
   allocation function creates (``Heap``); the object a call result or an
   integer-to-pointer conversion designates (``Ret``); a variable of an
-  enclosing function that a lambda or block body names (``Capture``); and
-  the object a pointer loaded from an untracked region ``R`` designates
-  (``Ld(R)``).  The members of a union share the union's region.  An array element or pointer
-  arithmetic adds no step, so one region stands for every element of an
-  array, and one ``Heap`` region for every object one expression allocates.
+  enclosing function that a lambda or block body names (``Capture``); the
+  object a pointer loaded from an untracked region ``R`` designates
+  (``Ld(R)``); and a temporary, the object of a compound literal, or a
+  handler's exception object (``Temp``).  The members of a union share the
+  union's region.  An array element or pointer arithmetic adds no step, so
+  one region stands for every element of an array, and one ``Heap`` region
+  for every object one expression allocates.
 *token*
   What a value that can hold a pointer holds: a reference to a region,
   *exact* (the region or a subobject of it) or *approximate* (somewhere in
@@ -836,15 +838,16 @@ The analysis uses these terms:
 *origin*
   A slot of the state: the value of one expression, or a *cell*.
 *cell*
-  The value stored in a *tracked* region, one whose root is ``Local`` or
-  ``This``.  The other regions are *untracked*: a load from one yields
-  ``exact(Ld(R))``, the same token for every load, and a store into one
-  changes no cell.
+  The value stored in a *tracked* region, one whose root is ``Local``,
+  ``Temp``, or ``This``.  The other regions are *untracked*: a load from
+  one yields ``exact(Ld(R))``, the same token for every load, and a store
+  into one changes no cell.
 *local region*
-  A region whose root is ``Local``: it lives no longer than the body.
+  A region whose root is ``Local`` or ``Temp``: it lives no longer than the
+  body.
 *use*
-  A point where a value must be live; :doc:`ProfilesFramework`, "Uses After
-  Delete", lists them.
+  A point where a value must be live; :doc:`ProfilesFramework`, "Uses of
+  Dead Pointers", lists them.
 
 The stages:
 
@@ -862,6 +865,17 @@ The stages:
   cell (one reached through a copy of ``this``) holds its ``Ld`` value too.
   A return is checked at its value's own element, because the CFG places
   the cleanups of the full-expression before the ``ReturnStmt`` element.
+
+  Lifetimes end where the CFG ends them (``AddLifetime``): a
+  ``CFGLifetimeEnds`` element expires its variable's region, the
+  temporaries its initializer extends (``MaterializeTemporaryExpr``'s
+  extending declaration, so range-for extension follows the language mode),
+  and, for a handler's reference variable, the exception object; a
+  ``CFGFullExprCleanup`` element expires the temporaries its
+  full-expression did not extend.  Exception edges skip the lifetime ends of
+  the scopes they leave, so a handler's block starts with the expiry of
+  every variable and temporary of its ``try`` block.  These kills name the
+  root, not a value, and do nothing when no fact named the root.
 - ``PointsTo`` runs the fixpoint and keeps the state at block entries only:
   an immutable map from origin to token set.  The cells, and the expression
   origins a block other than their own reads, are *persistent*; the other
