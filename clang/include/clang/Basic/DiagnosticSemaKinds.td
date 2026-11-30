@@ -14433,6 +14433,13 @@ def err_inval_dangling_store : ProfileRule<
   "%select{%2|a temporary object}1 into %select{%4|member %4|an object "
   "reached through %4|memory}3, which outlives it, under profile '%0'",
   ProfileStdInvalidationDanglingStore>;
+def err_inval_too_complex : ProfileRule<
+  "function is too complex for the analysis of profile '%0': "
+  "%select{its control-flow graph has more than %2 blocks|its analysis needs "
+  "more than %2 abstract memory locations|its analysis needs more than %2 "
+  "pointer targets|its analysis does not settle within %2 block visits|its "
+  "control-flow graph cannot be built}1",
+  ProfileStdInvalidationTooComplex>;
 def note_inval_deleted : Note<"deleted here">;
 def note_inval_destroyed : Note<"destroyed here">;
 def note_inval_storage_reused : Note<"storage reused here">;

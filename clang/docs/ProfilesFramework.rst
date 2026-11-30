@@ -402,6 +402,7 @@ Rule                     Diagnoses
 ``dangling_store``       A store of a pointer or reference that may
                          designate an object of the function into memory
                          that outlives the function.
+``too_complex``          A function beyond the limits of the analysis.
 ======================== ====================================================
 
 The analysis runs on every function body Clang analyzes while the profile
@@ -409,6 +410,16 @@ is live -- enforced, or previewed with ``-Wprofile-std-invalidation`` (see
 `Diagnostic Groups`_) -- including template instantiations, lambda bodies,
 and bodies in system headers, whose violations the system-header exemption
 then drops (see `System Headers`_).  It does not analyze coroutine bodies.
+
+A function the analysis cannot handle is rejected rather than accepted
+unchecked (rule ``too_complex``; P3446R0 §0: "reject hard-to-analyze code as
+overly complex"): one whose control-flow graph has more than 4,000 blocks,
+whose analysis needs more than 20,000 abstract memory locations or 50,000
+pointer targets or does not settle within 64 visits of each block, or whose
+control-flow graph Clang cannot build.  Nothing else in such a function is
+diagnosed.  The ``-cc1`` option
+``-fprofiles-invalidation-max-cfg-blocks=<n>`` changes the block limit, ``0``
+removing it.
 
 
 Uses of Dead Pointers

@@ -17,10 +17,12 @@
 #include "FactGenerator.h"
 #include "PointsTo.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclBase.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace clang;
 using namespace clang::profiles::invalidation;
@@ -49,17 +51,32 @@ STATISTIC(NumKills, "Number of std::invalidation kills applied");
 /// The origin values a kill rewrote with poisoned tokens.
 STATISTIC(NumPoisonRewrites,
           "Number of std::invalidation origin values poisoned by a kill");
-/// The bodies whose fixpoint ran out of block visits.
-STATISTIC(NumOverBudget,
-          "Number of bodies the std::invalidation analysis stopped early");
+/// The largest values of one body, for sizing the limits.
+STATISTIC(MaxCFGBlocks,
+          "Maximum CFG blocks of one body the std::invalidation analysis "
+          "analyzed");
+STATISTIC(MaxRegions, "Maximum std::invalidation regions of one body");
+STATISTIC(MaxTokens, "Maximum std::invalidation tokens of one body");
+STATISTIC(MaxVisitsPerBlock,
+          "Maximum std::invalidation block visits per block of one body");
+/// The bodies beyond a limit of the analysis.
+STATISTIC(NumTooComplex,
+          "Number of bodies beyond the std::invalidation analysis limits");
 
-/// The block visits the points-to fixpoint may make per CFG block (the visit
-/// budget); see ProfilesFrameworkInternals.rst, "The std::invalidation Flow
-/// Analysis".
-static constexpr unsigned MaxBlockVisitsPerBlock = 64;
+/// Report the body of \p D as beyond limit \p K, whose value is \p Value.
+static void reportTooComplex(const Decl *D, LimitKind K, unsigned Value,
+                             SmallVectorImpl<Violation> &Out) {
+  ++NumTooComplex;
+  Violation V;
+  V.R = Rule::TooComplex;
+  V.Loc = D->getLocation();
+  V.Select = static_cast<unsigned>(K);
+  V.Limit = Value;
+  Out.push_back(std::move(V));
+}
 
 void profiles::invalidation::analyzeInvalidation(
-    AnalysisDeclContext &AC, SmallVectorImpl<Violation> &Out) {
+    AnalysisDeclContext &AC, const Limits &L, SmallVectorImpl<Violation> &Out) {
   // The CFG shape the analysis requires; ProfilesFrameworkInternals.rst, "The
   // std::invalidation Implementation Map", gives each option's reason.
   CFG::BuildOptions &Options = AC.getCFGBuildOptions();
@@ -73,10 +90,16 @@ void profiles::invalidation::analyzeInvalidation(
   Options.AddCXXDefaultInitExprInAggregates = true;
   Options.setAllAlwaysAdd();
   const CFG *Cfg = AC.getCFG();
-  if (!Cfg)
+  if (!Cfg) {
+    reportTooComplex(AC.getDecl(), LimitKind::NoCFG, 0, Out);
     return;
+  }
   ++NumBodiesAnalyzed;
   NumCFGBlocks += Cfg->getNumBlockIDs();
+  if (L.MaxCFGBlocks && Cfg->getNumBlockIDs() > L.MaxCFGBlocks) {
+    reportTooComplex(AC.getDecl(), LimitKind::CFGBlocks, L.MaxCFGBlocks, Out);
+    return;
+  }
 
   BodyContext Ctx(AC.getASTContext(), Cfg->getNumBlockIDs());
   generateFacts(Ctx, AC, *Cfg);
@@ -91,17 +114,27 @@ void profiles::invalidation::analyzeInvalidation(
 
   OriginMap::Factory MapF;
   TokenSet::Factory SetF;
-  PointsToAnalysis PT(*Cfg, AC, Ctx, MapF, SetF);
-  bool Converged = PT.run(MaxBlockVisitsPerBlock * Cfg->getNumBlockIDs());
+  PointsToAnalysis PT(*Cfg, AC, Ctx, L, MapF, SetF);
+  unsigned Budget = L.MaxBlockVisitsPerBlock * Cfg->getNumBlockIDs();
+  bool Converged = PT.withinLimits() && PT.run(Budget);
   NumBlockVisits += PT.getBlockVisits();
   NumKills += PT.NumKills;
   NumPoisonRewrites += PT.NumPoisonRewrites;
-  if (Converged)
-    checkViolations(PT, Ctx, *Cfg, Out);
-  else
-    ++NumOverBudget;
   NumFacts += Ctx.Facts.size();
   NumRegions += Ctx.Locs.getNumRegions();
   NumTokens += Ctx.Locs.getNumTokens();
   NumOrigins += Ctx.Origins.size();
+  MaxCFGBlocks.updateMax(Cfg->getNumBlockIDs());
+  MaxRegions.updateMax(Ctx.Locs.getNumRegions());
+  MaxTokens.updateMax(Ctx.Locs.getNumTokens());
+  MaxVisitsPerBlock.updateMax(
+      llvm::divideCeil(PT.getBlockVisits(), Cfg->getNumBlockIDs()));
+  if (Converged)
+    checkViolations(PT, Ctx, *Cfg, Out);
+  else if (Ctx.Locs.getNumRegions() > L.MaxLocations)
+    reportTooComplex(AC.getDecl(), LimitKind::Locations, L.MaxLocations, Out);
+  else if (Ctx.Locs.getNumTokens() > L.MaxTokens)
+    reportTooComplex(AC.getDecl(), LimitKind::Tokens, L.MaxTokens, Out);
+  else
+    reportTooComplex(AC.getDecl(), LimitKind::BlockVisits, Budget, Out);
 }

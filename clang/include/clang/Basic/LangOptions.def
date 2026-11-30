@@ -160,6 +160,8 @@ LANGOPT(Profiles          , 1, 0, Compatible, "C++ profiles framework")
 LANGOPT(ProfilesTestProfiles, 1, 0, Benign, "built-in test:: profiles")
 LANGOPT(ProfilesExemptSystemHeaders, 1, 1, Benign,
         "exempt system headers from profile enforcement")
+LANGOPT(ProfilesInvalidationMaxCFGBlocks, 32, 4000, Benign,
+        "CFG block limit of the std::invalidation analysis")
 LANGOPT(SkipODRCheckInGMF , 1, 0, NotCompatible, "Skip ODR checks for decls in the global module fragment")
 LANGOPT(BuiltinHeadersInSystemModules, 1, 0, NotCompatible, "builtin headers belong to system modules, and _Builtin_ modules are ignored for cstdlib headers")
 ENUM_LANGOPT(CompilingModule, CompilingModuleKind, 3, CMK_None, Benign,

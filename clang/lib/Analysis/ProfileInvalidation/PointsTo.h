@@ -44,6 +44,7 @@ struct PointsToState {
 class PointsToAnalysis
     : public DataflowAnalysis<PointsToAnalysis, PointsToState, FactManager> {
   BodyContext &Ctx;
+  const Limits &L;
   OriginMap::Factory &MapF;
   TokenSet::Factory &SetF;
 
@@ -71,15 +72,21 @@ public:
   unsigned NumPoisonRewrites = 0;
 
   PointsToAnalysis(const CFG &Cfg, AnalysisDeclContext &AC, BodyContext &Ctx,
-                   OriginMap::Factory &MapF, TokenSet::Factory &SetF)
-      : DataflowAnalysis(Cfg, AC, Ctx.Facts), Ctx(Ctx), MapF(MapF), SetF(SetF) {
-  }
+                   const Limits &L, OriginMap::Factory &MapF,
+                   TokenSet::Factory &SetF)
+      : DataflowAnalysis(Cfg, AC, Ctx.Facts), Ctx(Ctx), L(L), MapF(MapF),
+        SetF(SetF) {}
 
   StringRef getAnalysisName() const { return "StdInvalidationPointsTo"; }
   PointsToState getInitialState() { return PointsToState(); }
   PointsToState join(PointsToState A, PointsToState B);
   PointsToState finishBlock(PointsToState S);
   PointsToState transfer(PointsToState S, const Fact &F);
+  /// True while the regions and tokens stay within the limits.
+  bool withinLimits() const {
+    return Ctx.Locs.getNumRegions() <= L.MaxLocations &&
+           Ctx.Locs.getNumTokens() <= L.MaxTokens;
+  }
 
   /// The tokens origin \p O holds in \p S.
   TokenSet getSet(const PointsToState &S, OriginID O) const;

@@ -1814,6 +1814,13 @@ def fprofiles_enforce_EQ : CommaJoined<["-"], "fprofiles-enforce=">,
            "translation unit; implies -fprofiles">,
   MarshallingInfoStringVector<LangOpts<"ProfilesEnforce">>,
   ShouldParseIf<cplusplus.KeyPath>;
+def fprofiles_invalidation_max_cfg_blocks_EQ
+    : Joined<["-"], "fprofiles-invalidation-max-cfg-blocks=">,
+  Group<f_Group>, Visibility<[CC1Option]>, MetaVarName<"<n>">,
+  HelpText<"Reject a function whose CFG has more than <n> blocks under the "
+           "std::invalidation profile's too_complex rule (default 4000; 0 "
+           "for no limit)">,
+  MarshallingInfoInt<LangOpts<"ProfilesInvalidationMaxCFGBlocks">, "4000">;
 
 defm coro_aligned_allocation : BoolFOption<"coro-aligned-allocation",
   LangOpts<"CoroAlignedAllocation">, DefaultFalse,

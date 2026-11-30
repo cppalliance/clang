@@ -782,8 +782,9 @@ std::invalidation Flow Analysis`_):
 The ``std-invalidation`` statistics (``-print-stats`` in an assertions
 build) count the bodies analyzed, the blocks of their CFGs, and the work of
 the analysis: facts, regions, tokens, origins, block visits, kills, the
-origin values the kills poisoned, and the bodies the visit budget stopped.
-``-debug-only=std-invalidation`` prints each body's facts.
+origin values the kills poisoned, and the bodies beyond a limit.  They also
+record the largest blocks, regions, tokens, and visits per block of one
+body.  ``-debug-only=std-invalidation`` prints each body's facts.
 
 
 The std::invalidation Flow Analysis
@@ -935,9 +936,16 @@ cost linear in the body (``safety-profile-invalidation-flow-cost.cpp``):
 - The cells of a tracked region leave the state when the region expires,
   after the kill poisons the tokens that point into it, and the cells of a
   local's members leave it when the local's lifetime begins.
-- The fixpoint stops after 64 block visits per block of the CFG, and the
-  body then gets no diagnostics; the bodies of LLVM's ``lib/Support`` and
-  ``clang/lib/Format`` need at most 6.
+
+The limits (``Limits`` in ``InvalidationAnalysis.h``) bound the cost of one
+body; a body beyond one is a ``too_complex`` violation at its declaration,
+and none of its other violations is reported.  The defaults are far above
+what the analysis needs on LLVM's ``lib/Support`` and ``clang/lib/Format``
+(at most 609 blocks, 501 regions, 508 tokens, and 4 visits per block):
+4,000 CFG blocks (``-fprofiles-invalidation-max-cfg-blocks=``), checked
+before any fact is generated; 20,000 regions and 50,000 tokens, checked
+after each block visit; and a visit budget of 64 visits per block.  A CFG
+that cannot be built is ``too_complex`` too.
 
 
 Known Gaps (std::invalidation)
@@ -975,7 +983,6 @@ Missed Diagnostics
   ``glob_ptr = p1``), although the caller may have passed a pointer to one
   of its own locals.
 - Coroutine bodies are not analyzed.
-- A body that exhausts the visit budget gets no diagnostics.
 
 Deliberate Strictnesses
 -----------------------

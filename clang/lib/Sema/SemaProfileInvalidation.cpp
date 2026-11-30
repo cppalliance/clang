@@ -36,6 +36,8 @@ static unsigned getRuleDiagID(Rule R) {
     return diag::err_inval_dangling_return;
   case Rule::DanglingStore:
     return diag::err_inval_dangling_store;
+  case Rule::TooComplex:
+    return diag::err_inval_too_complex;
   }
   llvm_unreachable("unknown std::invalidation rule");
 }
@@ -108,6 +110,9 @@ static void emitViolation(Sema &S, StringRef Profile, const Violation &V,
       DB << 3u << "";
     break;
   }
+  case Rule::TooComplex:
+    S.Diag(V.Loc, DiagID) << Profile << V.Select << V.Limit;
+    break;
   }
   emitNotes(S, V);
 }
@@ -121,8 +126,10 @@ void sema::runStdInvalidationChecks(Sema &S, const Decl *D, StringRef Profile) {
       FD && isa_and_nonnull<CoroutineBodyStmt>(FD->getBody()))
     return;
   AnalysisDeclContext AC(/*Mgr=*/nullptr, D);
+  Limits L;
+  L.MaxCFGBlocks = S.getLangOpts().ProfilesInvalidationMaxCFGBlocks;
   SmallVector<Violation, 4> Violations;
-  analyzeInvalidation(AC, Violations);
+  analyzeInvalidation(AC, L, Violations);
   if (Violations.empty())
     return;
 

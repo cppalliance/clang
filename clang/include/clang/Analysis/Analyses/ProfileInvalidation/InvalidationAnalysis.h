@@ -40,6 +40,36 @@ enum class Rule : uint8_t {
   /// A store of a value that may point to an object of the body into memory
   /// that outlives it.
   DanglingStore,
+  /// A body beyond the limits of the analysis.
+  TooComplex,
+};
+
+/// The limit a TooComplex violation reports (Violation::Select).
+enum class LimitKind : uint8_t {
+  /// Limits::MaxCFGBlocks.
+  CFGBlocks,
+  /// Limits::MaxLocations.
+  Locations,
+  /// Limits::MaxTokens.
+  Tokens,
+  /// The visit budget of the fixpoint.
+  BlockVisits,
+  /// The CFG could not be built.
+  NoCFG,
+};
+
+/// The limits of the analysis of one body; ProfilesFrameworkInternals.rst,
+/// "The std::invalidation Flow Analysis", gives the defaults' reasons. A
+/// body beyond one is a TooComplex violation.
+struct Limits {
+  /// The blocks of the body's CFG; 0 for no limit.
+  unsigned MaxCFGBlocks = 4000;
+  /// The regions the analysis interns.
+  unsigned MaxLocations = 20000;
+  /// The tokens the analysis interns, poisoned ones included.
+  unsigned MaxTokens = 50000;
+  /// The block visits of the fixpoint, per block of the CFG.
+  unsigned MaxBlockVisitsPerBlock = 64;
 };
 
 /// An event that ends an object's life.
@@ -103,8 +133,11 @@ struct Violation {
   /// The declaration the subject names, per Kind.
   const NamedDecl *Subject = nullptr;
   /// The rule-specific wording variant: for a use rule, the event that ended
-  /// the object's life; for DanglingReturn, 0 for a return and 1 for a throw.
+  /// the object's life; for DanglingReturn, 0 for a return and 1 for a throw;
+  /// for TooComplex, the LimitKind.
   unsigned Select = 0;
+  /// For TooComplex, the value of the limit.
+  unsigned Limit = 0;
   /// For a use rule, true if the value is dead on every path reaching the
   /// use, false if only on some.
   bool EveryPath = false;
@@ -115,10 +148,10 @@ struct Violation {
 };
 
 /// Run the std::invalidation flow analysis over the body of \p AC's
-/// declaration, on the CFG it builds through \p AC, and append the
-/// violations it finds to \p Out. \p AC is private to the analysis: its CFG
-/// is not yet built, and the analysis sets its build options.
-void analyzeInvalidation(AnalysisDeclContext &AC,
+/// declaration, on the CFG it builds through \p AC, within \p L, and append
+/// the violations it finds to \p Out. \p AC is private to the analysis: its
+/// CFG is not yet built, and the analysis sets its build options.
+void analyzeInvalidation(AnalysisDeclContext &AC, const Limits &L,
                          llvm::SmallVectorImpl<Violation> &Out);
 
 } // namespace profiles::invalidation

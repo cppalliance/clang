@@ -2041,11 +2041,14 @@ def ProfileStdInvalidationDanglingReturn
     : ProfileRuleGroup<"std::invalidation", "dangling_return">;
 def ProfileStdInvalidationDanglingStore
     : ProfileRuleGroup<"std::invalidation", "dangling_store">;
+def ProfileStdInvalidationTooComplex
+    : ProfileRuleGroup<"std::invalidation", "too_complex">;
 def ProfileStdInvalidation
     : ProfileGroup<"std::invalidation", [ProfileStdInvalidationUseAfterDelete,
                                          ProfileStdInvalidationUseAfterScope,
                                          ProfileStdInvalidationDanglingReturn,
-                                         ProfileStdInvalidationDanglingStore]>;
+                                         ProfileStdInvalidationDanglingStore,
+                                         ProfileStdInvalidationTooComplex]>;
 def Profiles : DiagGroup<"profiles", [ProfileTestTypeCast, ProfileTestUninitRead,
                                       ProfileTestCfgHooks, ProfileTestClassFinal,
                                       ProfileTestCtorFinal, ProfileTestArith,

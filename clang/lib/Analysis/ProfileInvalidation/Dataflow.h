@@ -35,7 +35,8 @@ namespace clang::profiles::invalidation::detail {
 /// - \c Lattice getInitialState(); the state at the entry block;
 /// - \c Lattice join(Lattice, Lattice); the state where paths meet;
 /// - \c Lattice transfer(Lattice, const FactT &); one fact's effect;
-/// - \c Lattice finishBlock(Lattice); applied to a block's exit state.
+/// - \c Lattice finishBlock(Lattice); applied to a block's exit state;
+/// - \c bool withinLimits() const; false stops the run.
 ///
 /// A block no path from the entry reaches starts from the state after the
 /// entry block, so the analysis checks unreachable code too.
@@ -64,7 +65,8 @@ protected:
 
 public:
   /// Run to a fixpoint. Returns false, leaving the states incomplete, if
-  /// more than \p MaxBlockVisits block visits would be needed.
+  /// more than \p MaxBlockVisits block visits would be needed or the derived
+  /// analysis left its limits.
   bool run(unsigned MaxBlockVisits) {
     Derived &D = static_cast<Derived &>(*this);
     llvm::TimeTraceScope Time(D.getAnalysisName());
@@ -79,6 +81,8 @@ public:
         if (++BlockVisits > MaxBlockVisits)
           return false;
         Lattice StateOut = D.finishBlock(transferBlock(B, *getInState(B)));
+        if (!D.withinLimits())
+          return false;
         if (B == Start && !EntryOut)
           EntryOut = StateOut;
         for (const CFGBlock *Succ : B->succs()) {
