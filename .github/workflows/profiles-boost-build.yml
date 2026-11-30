@@ -3,11 +3,17 @@ name: Profiles Boost Build
 # Compiles Boost with the std::init profile enforced, using a clang built by
 # profiles-release.yml, and publishes the raw compiler log for inspection.
 #
-# Dispatched manually. By default it takes clang from the profiles-init-latest
-# rolling prerelease; pass clang_run_id to take it from a specific Profiles
-# Release run instead.
+# Runs after each successful Profiles Release of profiles-init, on that run's
+# clang and helpers. A workflow_run trigger registers only from the default
+# branch, so the copy on home is the one that fires. A manual dispatch takes
+# clang from the profiles-init-latest rolling prerelease, or from the Profiles
+# Release run that clang_run_id names.
 
 on:
+  workflow_run:
+    workflows: ["Profiles Release"]
+    types: [completed]
+    branches: [profiles-init]
   workflow_dispatch:
     inputs:
       clang_run_id:
@@ -33,39 +39,57 @@ permissions:
 
 env:
   CLANG_ARTIFACT: clang-profiles-init-linux-x86_64
+  # The Profiles Release run to take clang from; empty takes the rolling
+  # prerelease.
+  CLANG_RUN_ID: ${{ github.event.workflow_run.id || inputs.clang_run_id }}
 
 jobs:
   build-boost:
     name: Build Boost (std::init enforced)
+    # The runner exists only on the release remote; a release that failed or
+    # was superseded has no clang to build with.
+    if: >-
+      github.repository == 'cppalliance/clang' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.workflow_run.conclusion == 'success')
     # ubuntu-24.04 for a newer libstdc++ (cleaner c++23).
     # runs-on: ubuntu-24.04
     runs-on: [self-hosted, Linux, X64]
+    # One build runs at a time; a newer pending build replaces an older one.
+    concurrency:
+      group: profiles-boost-build
+      cancel-in-progress: false
     # Hard backstop only. The build step enforces its own (much smaller) soft
     # budget on the math phase and exits 0, so this should never fire; it just
     # prevents a runaway if that watchdog itself breaks. Keep it above the soft
     # budget (math_budget_minutes) + phase 1.
     timeout-minutes: 240
     steps:
+      # A workflow_run event carries the default branch's ref, so take the
+      # helpers from the commit the release built; a dispatch leaves ref empty
+      # and checks out the dispatched ref.
       - name: Checkout profiles branch (helpers)
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Install a recent libstdc++
         run: sudo apt-get update && sudo apt-get install -y g++-14
 
       - name: Download clang (from a Profiles Release run)
-        if: inputs.clang_run_id != ''
+        if: env.CLANG_RUN_ID != ''
         uses: actions/download-artifact@v4
         with:
           name: ${{ env.CLANG_ARTIFACT }}
           path: clang-dl
-          run-id: ${{ inputs.clang_run_id }}
+          run-id: ${{ env.CLANG_RUN_ID }}
           github-token: ${{ github.token }}
 
       # The tag is explicit because the rolling releases are prereleases, and a
       # tagless gh release download resolves the latest non-prerelease -- which
       # would serve a dated profiles-framework clang from before the branch split.
       - name: Download clang (rolling prerelease)
-        if: inputs.clang_run_id == ''
+        if: env.CLANG_RUN_ID == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -79,7 +103,6 @@ jobs:
           tar xzf "clang-dl/$CLANG_ARTIFACT.tar.gz" -C "$RUNNER_TEMP/clang"
           "$RUNNER_TEMP/clang/bin/clang++" --version
           echo "PROFILES_CLANGXX=$RUNNER_TEMP/clang/bin/clang++" >> "$GITHUB_ENV"
-          echo "PROFILES_PRELUDE=$GITHUB_WORKSPACE/clang/utils/profiles-boost/prelude.hpp" >> "$GITHUB_ENV"
           mkdir -p "$GITHUB_WORKSPACE/crash"
           echo "PROFILES_CRASH_DIR=$GITHUB_WORKSPACE/crash" >> "$GITHUB_ENV"
 
@@ -154,7 +177,7 @@ jobs:
           # -- a shard either finishes within minutes or wedges forever (b2 pegged,
           # zero new output) -- so there is nothing to gain by waiting. Phase 1 is
           # fast and not subject to this stall, so it runs before the clock starts.
-          budget_min="${{ inputs.math_budget_minutes || '60' }}"
+          budget_min="${{ inputs.math_budget_minutes || '90' }}"
           timedout="$ws/.build-timedout"; rm -f "$timedout"
           watchdog() {
             sleep "$(( budget_min * 60 ))"
