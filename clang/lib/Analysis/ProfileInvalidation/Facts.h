@@ -104,6 +104,9 @@ enum class FactKind : uint8_t {
   Clear,
   /// The value \c Src is used at \c E.
   Use,
+  /// The value \c Src leaves the body at \c E: by a return or, with
+  /// \c Throw, a throw.
+  Escape,
 };
 
 /// One fact. Which fields a fact reads depends on its kind; see FactKind.
@@ -127,13 +130,15 @@ struct Fact {
   /// Store may replace the stored value: an initialization or a built-in
   /// assignment.
   bool Strong = false;
+  /// Escape is a throw, not a return.
+  bool Throw = false;
   /// The event of an Expire or ExpireRoot.
   EventKind Event = EventKind::Delete;
   /// The location of the event.
   SourceLocation Loc;
   /// The declaration the event's note names, if any.
   const NamedDecl *Decl = nullptr;
-  /// The site of a Use or Store.
+  /// The site of a Use, Store, or Escape.
   const Expr *E = nullptr;
 };
 

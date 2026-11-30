@@ -283,6 +283,7 @@ PointsToState PointsToAnalysis::transfer(PointsToState S, const Fact &F) {
       setSet(S, F.Dst, SetF.getEmptySet());
     return S;
   case FactKind::Use:
+  case FactKind::Escape:
     return S;
   }
   llvm_unreachable("unknown fact kind");

@@ -35,6 +35,8 @@ enum class Rule : uint8_t {
   /// A use of a value bound to an object whose lifetime ended with its
   /// scope or its full-expression.
   UseAfterScope,
+  /// A return or throw of a value that may point to an object of the body.
+  DanglingReturn,
 };
 
 /// An event that ends an object's life.
@@ -87,7 +89,7 @@ struct Violation {
   /// The declaration the subject names, per Kind.
   const NamedDecl *Subject = nullptr;
   /// The rule-specific wording variant: for a use rule, the event that ended
-  /// the object's life.
+  /// the object's life; for DanglingReturn, 0 for a return and 1 for a throw.
   unsigned Select = 0;
   /// For a use rule, true if the value is dead on every path reaching the
   /// use, false if only on some.

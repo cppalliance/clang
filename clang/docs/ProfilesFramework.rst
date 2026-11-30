@@ -394,6 +394,8 @@ Rule                     Diagnoses
                          placement ``new`` ended its object.
 ``use_after_scope``      A use of a pointer or reference after its object's
                          scope or full-expression ended.
+``dangling_return``      A ``return`` or ``throw`` of a pointer or reference
+                         that may designate an object of the function.
 ======================== ====================================================
 
 The analysis runs on every function body Clang analyzes while the profile
@@ -473,6 +475,36 @@ Copying a pointer into an automatic variable, comparing it, and pointer
 arithmetic are not uses, nor is the operand of a ``delete``-expression,
 ``free``, or ``realloc``.  Assigning a new value to a pointer makes it
 usable again; a copy made before the object ended stays dead.
+
+
+Pointers Leaving a Function
+---------------------------
+
+A pointer or reference that may designate an automatic object or a
+temporary of the function must not be returned or thrown (rule
+``dangling_return``; the invalidation draft §1; P3446R0 §1.3, §1.5):
+
+.. code-block:: c++
+
+   int *g(int *p, bool c) {
+     int x = 7;
+     if (c)
+       return &x;          // error: may designate 'x'
+     static int s;
+     if (*p)
+       return &s;          // OK: a static
+     return p;             // OK: what the caller passed
+   }
+
+A pointer may leave the function when it designates what a parameter
+designates, a variable of static or thread storage duration, a string
+literal, an object allocated by ``new`` or ``malloc``, ``*this``, or an
+object reached by loading a pointer from any of these.  It may not when it
+designates a local variable (a by-value parameter included), a temporary, or
+a handler's exception object, on any path.  The check runs where the
+returned or thrown value is complete, before the temporaries of its
+full-expression end; a value whose object already ended draws the use rules
+instead.
 
 
 What the Analysis Follows

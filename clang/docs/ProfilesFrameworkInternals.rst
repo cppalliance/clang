@@ -886,7 +886,9 @@ The stages:
   At each use, and at each store into memory that is not local, a value
   holding a poisoned token is a violation; the note names the earliest kill,
   by location, among its poisoned tokens, and the subject comes from the
-  poisoned token's root.
+  poisoned token's root.  At each *escape* -- a return or a throw -- a
+  live token of a local region is a violation; the check skips poisoned
+  tokens, which the escape's use reports.
 
 Loads and stores:
 
@@ -959,6 +961,9 @@ Missed Diagnostics
   §2.2's ``**pp`` after ``p = nullptr`` is not diagnosed.
 - A default argument has no CFG element, so its value is not used at the
   call.
+- A pointer to an object the body allocated may leave the body, even when
+  the body deletes the object later, and the pointers that object holds are
+  not checked when it leaves (P3446R0 §1.10).
 - Coroutine bodies are not analyzed.
 - A body that exhausts the visit budget gets no diagnostics.
 

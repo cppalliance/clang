@@ -35,6 +35,8 @@ class Checker {
   /// token.
   void checkValue(TokenSet Set, const Expr *Site);
   void checkStore(const PointsToState &S, const Fact &F);
+  /// Report \p F if its value may point to a live local region.
+  void checkEscape(const PointsToState &S, const Fact &F);
 
 public:
   Checker(PointsToAnalysis &PT, BodyContext &Ctx,
@@ -133,6 +135,22 @@ void Checker::checkStore(const PointsToState &S, const Fact &F) {
     checkValue(PT.getSet(S, F.Src), F.E);
 }
 
+void Checker::checkEscape(const PointsToState &S, const Fact &F) {
+  // A dead local is reported by the use the escape also is.
+  for (TokenID T : PT.getSet(S, F.Src)) {
+    const Token &Tk = Ctx.Locs.token(T);
+    if (Tk.Poison || !Ctx.Locs.isLocal(Tk.Target))
+      continue;
+    Violation V;
+    V.R = Rule::DanglingReturn;
+    V.Loc = F.E->getExprLoc();
+    V.Select = F.Throw ? 1 : 0;
+    setSubject(Tk.Target, V);
+    Out.push_back(std::move(V));
+    return;
+  }
+}
+
 void Checker::replay(const CFG &Cfg) {
   PT.Replaying = true;
   for (const CFGBlock *B : Cfg) {
@@ -145,6 +163,8 @@ void Checker::replay(const CFG &Cfg) {
         checkValue(PT.getSet(S, F->Src), F->E);
       else if (F->Kind == FactKind::Store)
         checkStore(S, *F);
+      else if (F->Kind == FactKind::Escape)
+        checkEscape(S, *F);
       S = PT.transfer(S, *F);
     }
   }

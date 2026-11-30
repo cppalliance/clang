@@ -161,6 +161,12 @@ class Generator {
     F.Src = Src;
     F.E = Site;
   }
+  void escape(OriginID Src, const Expr *Site, bool Throw) {
+    Fact &F = emit(FactKind::Escape);
+    F.Src = Src;
+    F.E = Site;
+    F.Throw = Throw;
+  }
 
   TokenID exact(RegionID R) { return Ctx.Locs.getToken(R); }
   RegionID root(RootKind K, const void *Key, QualType Ty) {
@@ -920,16 +926,24 @@ void Generator::visitReturn(const ReturnStmt *RS) {
   QualType RT = returnType();
   if (!RV || RT.isNull())
     return;
+  OriginID V;
   if (RT->isReferenceType())
-    use(get(RV), RV);
+    V = get(RV);
   else if (isPointerCapable(RT))
-    use(value(RV), RV);
+    V = value(RV);
+  else
+    return;
+  use(V, RV);
+  escape(V, RV, /*Throw=*/false);
 }
 
 void Generator::visitThrow(const CXXThrowExpr *TE) {
   const Expr *Sub = TE->getSubExpr();
-  if (Sub && isPointerCapable(Sub->getType()))
-    use(value(Sub), Sub);
+  if (!Sub || !isPointerCapable(Sub->getType()))
+    return;
+  OriginID V = value(Sub);
+  use(V, Sub);
+  escape(V, Sub, /*Throw=*/true);
 }
 
 void Generator::visitInitializer(const CXXCtorInitializer *I) {

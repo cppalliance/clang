@@ -21,7 +21,7 @@ int *d1_f() {
   int *p = new int{7};
   delete p; // expected-note {{deleted here}}
   *p = 9; // expected-error {{use of a value bound to a dynamically allocated object after it was deleted on every path}}
-  return &x;
+  return &x; // expected-error {{returning a pointer or container that may hold a pointer to 'x'}}
 }
 
 // The invalidation draft §2
@@ -80,6 +80,29 @@ void p13_f() {
   } // expected-note 2 {{lifetime of 'x' ends here}}
   *p = 9; // expected-error {{use of a value bound to 'x' after its lifetime ended on every path}}
   *q = 7; // expected-error {{use of a value bound to 'x' after its lifetime ended on every path}}
+}
+
+// P3446R0 §1.3, with the paper's Int read as int
+int *p13_g() {
+  int x = 7;
+  int y = 9;
+  if (x)
+    return &x; // expected-error {{returning a pointer or container that may hold a pointer to 'x'}}
+  return &y; // expected-error {{returning a pointer or container that may hold a pointer to 'y'}}
+}
+
+// P3446R0 §1.5
+int *p15_glob = nullptr;
+int *p15_f(int *p) {
+  return p;
+  return p15_glob;
+  return new int{7};
+}
+
+// P3446R0 §1.6, with the paper's return x read as return &x
+int *p16_glob() {
+  static int x = 7;
+  return &x;
 }
 
 // P3446R0 §2.2; the second **pp, through a null pointer, is not diagnosed:

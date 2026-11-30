@@ -14424,6 +14424,10 @@ def err_inval_use_after_scope : ProfileRule<
   "full-expression}3 on %select{every|some}4 path reaching this point under "
   "profile '%0'",
   ProfileStdInvalidationUseAfterScope>;
+def err_inval_dangling_return : ProfileRule<
+  "%select{returning|throwing}1 a pointer or container that may hold a "
+  "pointer to %select{%3|a temporary object}2 under profile '%0'",
+  ProfileStdInvalidationDanglingReturn>;
 def note_inval_deleted : Note<"deleted here">;
 def note_inval_destroyed : Note<"destroyed here">;
 def note_inval_storage_reused : Note<"storage reused here">;

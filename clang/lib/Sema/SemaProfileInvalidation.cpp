@@ -32,6 +32,8 @@ static unsigned getRuleDiagID(Rule R) {
     return diag::err_inval_use_after_delete;
   case Rule::UseAfterScope:
     return diag::err_inval_use_after_scope;
+  case Rule::DanglingReturn:
+    return diag::err_inval_dangling_return;
   }
   llvm_unreachable("unknown std::invalidation rule");
 }
@@ -72,13 +74,28 @@ static void emitViolation(Sema &S, StringRef Profile, const Violation &V,
   if (!V.Subject &&
       (Kind == SubjectKind::Variable || Kind == SubjectKind::ReachedThrough))
     Kind = SubjectKind::Object;
-  {
-    auto DB = S.Diag(V.Loc, DiagID) << Profile << static_cast<unsigned>(Kind);
+  auto AddSubject = [&](auto &DB) {
     if (V.Subject)
       DB << V.Subject;
     else
       DB << "";
+  };
+  switch (V.R) {
+  case Rule::UseAfterDelete:
+  case Rule::UseAfterScope: {
+    auto DB = S.Diag(V.Loc, DiagID);
+    DB << Profile << static_cast<unsigned>(Kind);
+    AddSubject(DB);
     DB << V.Select << (V.EveryPath ? 0u : 1u);
+    break;
+  }
+  case Rule::DanglingReturn: {
+    // The escaping object is a local variable or a temporary.
+    auto DB = S.Diag(V.Loc, DiagID);
+    DB << Profile << V.Select << (Kind == SubjectKind::Temporary ? 1u : 0u);
+    AddSubject(DB);
+    break;
+  }
   }
   emitNotes(S, V);
 }

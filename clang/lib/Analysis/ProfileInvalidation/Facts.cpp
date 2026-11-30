@@ -182,6 +182,10 @@ void dumpFact(raw_ostream &OS, const BodyContext &Ctx, const Fact &F) {
     OS << "Use ";
     Origin(F.Src);
     break;
+  case FactKind::Escape:
+    OS << (F.Throw ? "Escape(throw) " : "Escape(return) ");
+    Origin(F.Src);
+    break;
   }
   OS << '\n';
 }
