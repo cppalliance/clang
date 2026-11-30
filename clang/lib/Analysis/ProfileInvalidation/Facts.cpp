@@ -87,6 +87,11 @@ static void printRegion(raw_ostream &OS, const Locations &Locs, RegionID R) {
   case RootKind::Capture:
     OS << "Capture";
     break;
+  case RootKind::Ld:
+    OS << "Ld(";
+    printRegion(OS, Locs, Rg.Parent);
+    OS << ')';
+    return;
   }
   if (const NamedDecl *D = Locs.getRootDecl(R))
     OS << '(' << D->getName() << ')';

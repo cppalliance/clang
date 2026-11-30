@@ -68,6 +68,18 @@ void p12_f(int x) {
     *p = 1; // expected-error {{after it was deleted on some path}}
 }
 
+// P3446R0 §2.2; the second **pp, through a null pointer, is not diagnosed:
+// null pointers are another profile's concern (the invalidation draft §11)
+void sink(int);
+void p22() {
+  int x = 7;
+  int *p = &x;
+  int **pp = &p;
+  sink(**pp);
+  p = nullptr;
+  sink(**pp);
+}
+
 // P3446R0 §4.0, with the owner<int*> of the paper as the implicit ownership
 // of P3446R0 §3 (a variable initialized by new)
 void p40_alias() {

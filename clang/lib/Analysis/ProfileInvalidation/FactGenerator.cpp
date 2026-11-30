@@ -26,6 +26,7 @@
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace clang;
@@ -65,6 +66,8 @@ class Generator {
   llvm::DenseMap<const Expr *, const ReturnStmt *> ReturnOf;
   /// The return statements already checked.
   llvm::DenseSet<const ReturnStmt *> ReturnsDone;
+  /// The members of *this the body names, whose cells the entry block seeds.
+  llvm::SetVector<RegionID> ThisMembers;
 
   /// The expression whose origin stands for \p E: the expression without the
   /// wrappers that pass its value through unchanged.
@@ -149,6 +152,9 @@ class Generator {
   /// the name refers to a variable of an enclosing function.
   RegionID varRegion(const VarDecl *V, bool InEnclosing);
   RegionID thisRegion();
+  /// Record the member of *this that \p ME names, if it names one without a
+  /// load: \c this->m, \c this->a.b, or an implicit \c this.
+  void noteThisMember(const MemberExpr *ME);
   QualType returnType() const;
   ArrayRef<ParmVarDecl *> parameters() const;
 
@@ -254,6 +260,43 @@ RegionID Generator::thisRegion() {
   if (const auto *MD = dyn_cast<CXXMethodDecl>(D))
     T = MD->getFunctionObjectParameterType();
   return root(RootKind::This, nullptr, T);
+}
+
+/// \p E without the parentheses and the implicit casts that keep the
+/// object it designates: derived-to-base and no-op conversions.
+static const Expr *skipObjectCasts(const Expr *E) {
+  while (true) {
+    E = E->IgnoreParens();
+    const auto *ICE = dyn_cast<ImplicitCastExpr>(E);
+    if (!ICE || (ICE->getCastKind() != CK_DerivedToBase &&
+                 ICE->getCastKind() != CK_UncheckedDerivedToBase &&
+                 ICE->getCastKind() != CK_NoOp))
+      return E;
+    E = ICE->getSubExpr();
+  }
+}
+
+void Generator::noteThisMember(const MemberExpr *ME) {
+  SmallVector<const FieldDecl *, 4> Fields;
+  for (const MemberExpr *M = ME;;) {
+    const auto *F = dyn_cast<FieldDecl>(M->getMemberDecl());
+    if (!F)
+      return;
+    Fields.push_back(F);
+    const Expr *Base = skipObjectCasts(M->getBase());
+    if (M->isArrow()) {
+      if (!isa<CXXThisExpr>(Base))
+        return;
+      break;
+    }
+    M = dyn_cast<MemberExpr>(Base);
+    if (!M)
+      return;
+  }
+  RegionID R = thisRegion();
+  for (const FieldDecl *F : llvm::reverse(Fields))
+    R = Ctx.Locs.getField(R, F);
+  ThisMembers.insert(R);
 }
 
 QualType Generator::returnType() const {
@@ -365,6 +408,7 @@ void Generator::visitBinding(const DeclRefExpr *DRE, const BindingDecl *B) {
 void Generator::visitMember(const MemberExpr *ME) {
   const ValueDecl *Member = ME->getMemberDecl();
   if (const auto *F = dyn_cast<FieldDecl>(Member)) {
+    noteThisMember(ME);
     OriginID Base = get(ME->getBase());
     if (ME->isArrow())
       use(Base, ME);
@@ -899,6 +943,28 @@ void Generator::seedEntry() {
     RegionID Local = root(RootKind::Local, P, T);
     RegionID Param = root(RootKind::Param, P, T->getPointeeType());
     issue(Ctx.Origins.getCell(Local), exact(Param));
+  }
+  // A member of *this holds, on entry, a pointer to an object the body knows
+  // only as that member's pointee; a constructor's own members hold nothing
+  // until their member initializer.
+  const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
+  if (Ctor && Ctor->isDelegatingConstructor())
+    Ctor = nullptr;
+  for (RegionID R : ThisMembers) {
+    const Region &Member = Ctx.Locs.region(R);
+    if (Member.S != Step::Field ||
+        (!Member.Type->isReferenceType() && !isPointerCapable(Member.Type)))
+      continue;
+    RegionID Top = R;
+    while (Ctx.Locs.region(Top).Depth > 1)
+      Top = Ctx.Locs.region(Top).Parent;
+    OriginID Cell = Ctx.Origins.getCell(R);
+    if (Ctor && Ctx.Locs.region(Top).Field->getParent() == Ctor->getParent()) {
+      clear(Cell);
+      continue;
+    }
+    bool Collapsed = false;
+    issue(Cell, Ctx.Locs.getToken(Ctx.Locs.getLoad(R, Collapsed), Collapsed));
   }
   auto &Facts = Ctx.Facts.getBlockFacts(Cfg.getEntry().getBlockID());
   Facts.insert(Facts.begin(), Cur.begin(), Cur.end());

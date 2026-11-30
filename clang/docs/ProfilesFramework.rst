@@ -447,7 +447,9 @@ arithmetic are not uses, nor is the operand of a ``delete``-expression,
 usable again; a copy made before the ``delete`` stays dead.
 
 The analysis follows pointers held by automatic variables, by their members
-and elements, and by the members of ``*this``.  It does not follow a pointer
+and elements, and by the members of ``*this``, and pointers loaded through
+other pointers (``**pp``, ``p->next``), including from the pointees of
+parameters and from statics.  It does not follow a pointer
 through a function call: a call's pointer or reference result designates an
 object unrelated to the call's arguments, and no call other than the ones
 listed above ends an object.  ``std::move``, ``std::forward``,

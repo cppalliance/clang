@@ -70,18 +70,39 @@ void PointsToAnalysis::loadToken(const PointsToState &S, TokenID T,
                                  TokenSet &Out) {
   const Token Tk = Ctx.Locs.token(T);
   RegionID R = Tk.Target;
-  if (!Ctx.Locs.isTracked(R))
+  if (!Ctx.Locs.isTracked(R)) {
+    // Untracked memory holds a pointer to an object the body knows only as
+    // the pointee of that memory.
+    bool Collapsed = false;
+    RegionID L = Ctx.Locs.getLoad(R, Collapsed);
+    Out = SetF.add(Out, Ctx.Locs.getToken(L, Tk.Approx || Collapsed));
     return;
+  }
   // A store through an enclosing object or an approximate token lands in
   // the enclosing object's cell, so every cell on the path counts.
-  for (RegionID A = R; A; A = Ctx.Locs.region(A).Parent)
-    if (OriginID O = Ctx.Origins.findCell(A))
+  bool HasCell = false;
+  for (RegionID A = R; A && Ctx.Locs.region(A).S == Step::Field;
+       A = Ctx.Locs.region(A).Parent)
+    if (OriginID O = Ctx.Origins.findCell(A); O && hasValue(S, O)) {
       Out = utils::join(Out, getSet(S, O), SetF);
+      HasCell = true;
+    }
+  RegionID Root = Ctx.Locs.region(R).RootRegion;
+  if (OriginID O = Ctx.Origins.findCell(Root); O && hasValue(S, O)) {
+    Out = utils::join(Out, getSet(S, O), SetF);
+    HasCell = true;
+  }
   // So does every member's cell when the load reads a whole aggregate or
   // somewhere in an object.
   QualType Ty = Ctx.Locs.region(R).Type;
   if (Tk.Approx || (!Ty.isNull() && (Ty->isRecordType() || Ty->isArrayType())))
     collectMemberCells(S, R, Out);
+  // A member of *this no store reached holds what it held on entry.
+  if (!HasCell && Ctx.Locs.region(Root).Root == RootKind::This && R != Root) {
+    bool Collapsed = false;
+    RegionID L = Ctx.Locs.getLoad(R, Collapsed);
+    Out = SetF.add(Out, Ctx.Locs.getToken(L, Tk.Approx || Collapsed));
+  }
 }
 
 void PointsToAnalysis::clearMemberCells(PointsToState &S, RegionID R) {
@@ -192,8 +213,13 @@ PointsToState PointsToAnalysis::transfer(PointsToState S, const Fact &F) {
     TokenSet Out = F.Overwrite ? SetF.getEmptySet() : getSet(S, F.Dst);
     for (TokenID T : getSet(S, F.Src)) {
       const Token Tk = Ctx.Locs.token(T);
-      // Somewhere in an object is somewhere in each of its members too.
-      if (!Tk.Approx)
+      // Somewhere in an object is somewhere in each of its members too, and
+      // a member past the depth cap is somewhere in its prefix.
+      if (Tk.Approx)
+        ;
+      else if (Ctx.Locs.region(Tk.Target).Depth >= MaxPathDepth)
+        T = Ctx.Locs.getToken(Tk.Target, true, Tk.Poison);
+      else
         T = Ctx.Locs.getToken(Ctx.Locs.getField(Tk.Target, F.Field), false,
                               Tk.Poison);
       Out = SetF.add(Out, T);
@@ -243,7 +269,9 @@ PointsToState PointsToAnalysis::transfer(PointsToState S, const Fact &F) {
     return S;
   }
   case FactKind::Clear:
-    if (hasValue(S, F.Dst))
+    // An empty cell differs from a missing one: a member of *this without a
+    // cell holds its entry value.
+    if (Ctx.Origins.info(F.Dst).IsCell || hasValue(S, F.Dst))
       setSet(S, F.Dst, SetF.getEmptySet());
     return S;
   case FactKind::Use:

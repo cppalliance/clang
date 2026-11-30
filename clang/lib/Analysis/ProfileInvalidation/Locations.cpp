@@ -64,8 +64,25 @@ RegionID Locations::getField(RegionID Base, const FieldDecl *F) {
   R.Field = F;
   R.RootRegion = B.RootRegion;
   R.Depth = B.Depth + 1;
+  R.LdDepth = B.LdDepth;
   R.Type = F->getType();
   return intern(R, FieldKeyKind, nullptr);
+}
+
+RegionID Locations::getLoad(RegionID From, bool &Collapsed) {
+  const Region &F = region(From);
+  if (F.LdDepth >= MaxLdDepth) {
+    Collapsed = true;
+    return F.RootRegion;
+  }
+  Region R;
+  R.Root = RootKind::Ld;
+  R.Parent = From;
+  R.LdDepth = F.LdDepth + 1;
+  if (!F.Type.isNull() &&
+      (F.Type->isPointerType() || F.Type->isReferenceType()))
+    R.Type = F.Type->getPointeeType();
+  return intern(R, static_cast<unsigned>(RootKind::Ld), nullptr);
 }
 
 TokenID Locations::getToken(RegionID R, bool Approx, uint32_t Poison) {
@@ -122,6 +139,21 @@ bool Locations::isTracked(RegionID R) const {
 
 bool Locations::isLocal(RegionID R) const {
   return region(R).Root == RootKind::Local;
+}
+
+const NamedDecl *Locations::getReachedThrough(RegionID R) const {
+  R = region(R).RootRegion;
+  while (region(R).Root == RootKind::Ld) {
+    RegionID From = region(R).Parent;
+    if (region(region(From).RootRegion).Root == RootKind::This) {
+      // The member of *this the first step names.
+      while (region(From).Depth > 1)
+        From = region(From).Parent;
+      return region(From).Field;
+    }
+    R = region(From).RootRegion;
+  }
+  return getRootDecl(R);
 }
 
 const NamedDecl *Locations::getRootDecl(RegionID R) const {

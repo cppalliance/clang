@@ -59,6 +59,9 @@ enum class RootKind : uint8_t {
   /// A variable of an enclosing function that a lambda or block body names
   /// (key: the VarDecl).
   Capture,
+  /// The object a load from an untracked region designates (key: none; the
+  /// parent is the region loaded from).
+  Ld,
 };
 
 /// The step from a region's parent to the region.
@@ -75,7 +78,8 @@ struct Region {
   RootKind Root = RootKind::Local;
   /// The root's declaration or expression, per RootKind.
   const void *Key = nullptr;
-  /// The region one step up; none for a root.
+  /// The region one step up; none for a root other than Ld, whose parent is
+  /// the region it was loaded from.
   RegionID Parent;
   Step S = Step::Root;
   /// The member of a Step::Field step.
@@ -84,6 +88,9 @@ struct Region {
   RegionID RootRegion;
   /// The number of steps from the root.
   uint8_t Depth = 0;
+  /// The number of Ld roots on the chain from a declared root to this region,
+  /// counted through member steps.
+  uint8_t LdDepth = 0;
   /// The type of the region's object; null when unknown.
   QualType Type;
 };
@@ -98,6 +105,13 @@ struct Token {
   /// fact that poisoned it.
   uint32_t Poison = 0;
 };
+
+/// The steps a path holds; a deeper member designates its prefix
+/// approximately.
+constexpr unsigned MaxPathDepth = 8;
+/// The Ld roots a chain holds; a deeper load designates the deepest one
+/// approximately.
+constexpr unsigned MaxLdDepth = 3;
 
 /// The interned regions and tokens of one analyzed body.
 class Locations {
@@ -130,6 +144,10 @@ public:
   /// The region of member \p F of the object of \p Base. The members of a
   /// union share the union's region.
   RegionID getField(RegionID Base, const FieldDecl *F);
+  /// The region a load from the untracked region \p From designates. Past
+  /// MaxLdDepth, it is the deepest Ld root of \p From's chain, and
+  /// \p Collapsed is set.
+  RegionID getLoad(RegionID From, bool &Collapsed);
   /// The token designating \p R.
   TokenID getToken(RegionID R, bool Approx = false, uint32_t Poison = 0);
   /// The live token with the target and precision of \p T.
@@ -150,6 +168,10 @@ public:
   bool isLocal(RegionID R) const;
   /// The declaration that names \p R's root, if any.
   const NamedDecl *getRootDecl(RegionID R) const;
+  /// The declaration a value reaching \p R was reached through: the root
+  /// declaration of the region the first load of \p R's chain read, or the
+  /// member of \c *this it read.
+  const NamedDecl *getReachedThrough(RegionID R) const;
 };
 
 } // namespace clang::profiles::invalidation::detail

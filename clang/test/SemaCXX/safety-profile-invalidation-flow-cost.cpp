@@ -1,9 +1,13 @@
 // REQUIRES: asserts
-// RUN: %clang_cc1 -fsyntax-only -verify -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -DLOCALS=8 -DCONDITIONALS=4 %s
+// RUN: %clang_cc1 -fsyntax-only -verify -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -DLOCALS=8 -DCONDITIONALS=4 -DLISTS=2 -DCHAINS=2 %s
 // RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DLOCALS=4 %s 2>&1 | FileCheck %s --check-prefix=LOCALS512
 // RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DLOCALS=8 %s 2>&1 | FileCheck %s --check-prefix=LOCALS1024
 // RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DCONDITIONALS=2 %s 2>&1 | FileCheck %s --check-prefix=CONDITIONALS32
 // RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DCONDITIONALS=4 %s 2>&1 | FileCheck %s --check-prefix=CONDITIONALS64
+// RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DLISTS=1 %s 2>&1 | FileCheck %s --check-prefix=LISTS16
+// RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DLISTS=2 %s 2>&1 | FileCheck %s --check-prefix=LISTS32
+// RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DCHAINS=1 %s 2>&1 | FileCheck %s --check-prefix=CHAINS16
+// RUN: %clang_cc1 -fsyntax-only -fprofiles -fcxx-exceptions -fexceptions -std=c++23 -print-stats -DCHAINS=2 %s 2>&1 | FileCheck %s --check-prefix=CHAINS32
 // expected-no-diagnostics
 
 // The std::invalidation engine's cost grows linearly with the body: the
@@ -78,6 +82,64 @@ void conditionals(int *a, int *b, int k) {
 #if CONDITIONALS > 2
   REPEAT16(CONDITIONAL, 3)
   REPEAT16(CONDITIONAL, 4)
+#endif
+}
+#endif
+
+// Loops that walk a list: each load through a loaded pointer is one level
+// deeper, up to the cap on loads
+// LISTS16: {{^ *}}259 std-invalidation - Number of std::invalidation block visits
+// LISTS16: {{^ *}}273 std-invalidation - Number of std::invalidation facts generated
+// LISTS16: {{^ *}}225 std-invalidation - Number of std::invalidation origins created
+// LISTS16: {{^ *}}29 std-invalidation - Number of std::invalidation regions interned
+// LISTS16: {{^ *}}30 std-invalidation - Number of std::invalidation tokens interned
+// LISTS32: {{^ *}}515 std-invalidation - Number of std::invalidation block visits
+// LISTS32: {{^ *}}545 std-invalidation - Number of std::invalidation facts generated
+// LISTS32: {{^ *}}449 std-invalidation - Number of std::invalidation origins created
+// LISTS32: {{^ *}}45 std-invalidation - Number of std::invalidation regions interned
+// LISTS32: {{^ *}}46 std-invalidation - Number of std::invalidation tokens interned
+#ifdef LISTS
+struct Node {
+  int value;
+  Node *next;
+};
+#define LIST(id)                                                               \
+  for (Node *n##id = head; n##id; n##id = n##id->next)                         \
+    sink(n##id->value);
+void lists(Node *head) {
+  REPEAT16(LIST, 1)
+#if LISTS > 1
+  REPEAT16(LIST, 2)
+#endif
+}
+#endif
+
+// Loops whose pointer moves to the address of its own object's member: each
+// iteration's region is one member deeper, up to the cap on path depth
+// CHAINS16: {{^ *}}499 std-invalidation - Number of std::invalidation block visits
+// CHAINS16: {{^ *}}321 std-invalidation - Number of std::invalidation facts generated
+// CHAINS16: {{^ *}}256 std-invalidation - Number of std::invalidation origins created
+// CHAINS16: {{^ *}}33 std-invalidation - Number of std::invalidation regions interned
+// CHAINS16: {{^ *}}34 std-invalidation - Number of std::invalidation tokens interned
+// CHAINS32: {{^ *}}995 std-invalidation - Number of std::invalidation block visits
+// CHAINS32: {{^ *}}641 std-invalidation - Number of std::invalidation facts generated
+// CHAINS32: {{^ *}}512 std-invalidation - Number of std::invalidation origins created
+// CHAINS32: {{^ *}}49 std-invalidation - Number of std::invalidation regions interned
+// CHAINS32: {{^ *}}50 std-invalidation - Number of std::invalidation tokens interned
+#ifdef CHAINS
+struct Link {
+  Link *self;
+  int value;
+};
+#define CHAIN(id)                                                              \
+  for (Link *l##id = &root; l##id->value;                                      \
+       l##id = reinterpret_cast<Link *>(&l##id->self))                         \
+    sink(l##id->value);
+void chains() {
+  Link root{nullptr, 1};
+  REPEAT16(CHAIN, 1)
+#if CHAINS > 1
+  REPEAT16(CHAIN, 2)
 #endif
 }
 #endif

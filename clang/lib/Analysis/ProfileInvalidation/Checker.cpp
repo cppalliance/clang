@@ -57,8 +57,9 @@ void Checker::setSubject(RegionID R, Violation &V) const {
     V.Subject = Locs.getRootDecl(Root);
     return;
   case RootKind::Param:
+  case RootKind::Ld:
     V.Kind = SubjectKind::ReachedThrough;
-    V.Subject = Locs.getRootDecl(Root);
+    V.Subject = Locs.getReachedThrough(Root);
     return;
   case RootKind::Heap:
     V.Kind = SubjectKind::Heap;

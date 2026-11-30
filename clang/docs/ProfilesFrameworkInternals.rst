@@ -811,9 +811,10 @@ The analysis uses these terms:
   ``typeid`` result, or ``__func__`` (``Literal``); the object ``this``
   points to (``This``); the object an allocating ``new``-expression or a C
   allocation function creates (``Heap``); the object a call result or an
-  integer-to-pointer conversion designates (``Ret``); and a variable of an
-  enclosing function that a lambda or block body names (``Capture``).  The
-  members of a union share the union's region.  An array element or pointer
+  integer-to-pointer conversion designates (``Ret``); a variable of an
+  enclosing function that a lambda or block body names (``Capture``); and
+  the object a pointer loaded from an untracked region ``R`` designates
+  (``Ld(R)``).  The members of a union share the union's region.  An array element or pointer
   arithmetic adds no step, so one region stands for every element of an
   array, and one ``Heap`` region for every object one expression allocates.
 *token*
@@ -836,8 +837,9 @@ The analysis uses these terms:
   A slot of the state: the value of one expression, or a *cell*.
 *cell*
   The value stored in a *tracked* region, one whose root is ``Local`` or
-  ``This``.  The other regions are *untracked*: a load from one yields no
-  token, and a store into one changes no cell.
+  ``This``.  The other regions are *untracked*: a load from one yields
+  ``exact(Ld(R))``, the same token for every load, and a store into one
+  changes no cell.
 *local region*
   A region whose root is ``Local``: it lives no longer than the body.
 *use*
@@ -853,9 +855,13 @@ The stages:
   full-expressions, ``CXXBindTemporaryExpr``, opaque values, default member
   initializers, substituted template parameters).  The entry block gets the
   parameters' cells: a reference parameter designates, and a pointer
-  parameter holds, ``exact(Param(p))``.  A return is checked at its
-  value's own element, because the CFG places the cleanups of the
-  full-expression before the ``ReturnStmt`` element.
+  parameter holds, ``exact(Param(p))``; each member of ``*this`` the body
+  names (``this->m``, ``this->a.b``, or an implicit ``this``) holds
+  ``exact(Ld(This.m))``, except a constructor's own members, which hold
+  nothing until their member initializer.  A member of ``*this`` without a
+  cell (one reached through a copy of ``this``) holds its ``Ld`` value too.
+  A return is checked at its value's own element, because the CFG places
+  the cleanups of the full-expression before the ``ReturnStmt`` element.
 - ``PointsTo`` runs the fixpoint and keeps the state at block entries only:
   an immutable map from origin to token set.  The cells, and the expression
   origins a block other than their own reads, are *persistent*; the other
@@ -880,6 +886,13 @@ Loads and stores:
   initialization always replaces its value.
 - An implicit or defaulted copy or move assignment writes values the
   analysis does not follow: the destination's cells become empty.
+
+Two caps keep the regions finite, since a loop can deepen a path forever:
+a path holds at most 8 steps, and a member past that designates its prefix
+approximately (an address flow can treat a pointer object as its own
+pointee, as in ``p = (T *)&p->next``); and a chain holds at most 3 ``Ld``
+roots, counted through member steps (``p = p->next``), and a load past that
+designates the deepest one approximately.
 
 Calls: the analysis does not follow pointers through calls.  A call uses
 each argument that can hold a pointer; its pointer or reference result is
@@ -922,8 +935,14 @@ Missed Diagnostics
 - A class object's members get values only from assignments and member
   initializers that name them; a constructor, an aggregate initialization,
   or a copy of a class object gives its members no value.
-- A load from untracked memory -- a parameter's pointee, a static, a heap
-  object -- yields no token.
+- A value loaded from untracked memory -- a parameter's pointee, a
+  static, a heap object, a variable a lambda captures -- after a kill of
+  its target is live again: the kill poisons the values that exist, and
+  untracked memory holds none, so ``delete *pp; **pp = 1;`` is not
+  diagnosed.  A copy made before the kill stays dead.
+- A pointer to a null pointer is not a dead one: a use through it is
+  another profile's concern (the invalidation draft §11), so P3446R0
+  §2.2's ``**pp`` after ``p = nullptr`` is not diagnosed.
 - A default argument has no CFG element, so its value is not used at the
   call.
 - Coroutine bodies are not analyzed.
@@ -941,3 +960,6 @@ Deliberate Strictnesses
   use.
 - A placement ``new`` ends the object whose storage it reuses, even where
   [basic.life]p8 makes the old object's pointers refer to the new object.
+- A load past the cap on ``Ld`` roots designates the deepest one
+  approximately, so a loop that walks a list and deletes its nodes reaches,
+  to the analysis, a node it already deleted (P3446R0 §1.9).
