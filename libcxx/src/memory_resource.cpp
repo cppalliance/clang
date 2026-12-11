@@ -6,16 +6,31 @@
 //
 //===----------------------------------------------------------------------===//
 
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600)
+#  undef _WIN32_WINNT
+#  define _WIN32_WINNT 0x0600
+#endif
+
 #include <atomic>
 #include <cstddef>
 #include <memory>
 #include <memory_resource>
 
-#if _LIBCPP_HAS_THREADS && defined(_WIN32)
-#  define NOMINMAX
-#  define WIN32_LEAN_AND_MEAN
-#  include <fibersapi.h>
-#  include <windows.h>
+#if _LIBCPP_HAS_THREADS
+#  if defined(_WIN32)
+#    ifndef NOMINMAX
+#      define NOMINMAX
+#    endif
+#    ifndef WIN32_LEAN_AND_MEAN
+#      define WIN32_LEAN_AND_MEAN
+#    endif
+// clang-format off
+#    include <windows.h>
+#    include <fibersapi.h>
+// clang-format on
+#  elif defined(__clang__) && !__has_feature(cxx_thread_local)
+#    include <__thread/support.h>
+#  endif
 #endif
 
 _LIBCPP_BEGIN_NAMESPACE_STD
@@ -110,7 +125,7 @@ memory_resource* set_default_resource(memory_resource* __new_res) noexcept {
   return __default_memory_resource(true, __new_res);
 }
 
-// get_current_frame_allocator() / set_current_frame_allocator() (P4506R0)
+// __get_current_frame_allocator() / __set_current_frame_allocator() (P4506R0)
 
 namespace {
 
@@ -118,11 +133,7 @@ namespace {
 
 constinit memory_resource* __current_frame_allocator = nullptr;
 
-#elif !defined(_WIN32)
-
-constinit thread_local memory_resource* __current_frame_allocator = nullptr;
-
-#else
+#elif defined(_WIN32)
 
 using __fls_get_value2_fn                           = PVOID(WINAPI*)(DWORD);
 constinit INIT_ONCE __frame_alloc_fls_once          = INIT_ONCE_STATIC_INIT;
@@ -131,12 +142,15 @@ constinit __fls_get_value2_fn __frame_alloc_fls_get = nullptr;
 // 0: uninitialized, 1: active FLS index, -1: FLS_OUT_OF_INDEXES
 constinit atomic<int> __frame_alloc_fls_state{0};
 
+// Allocate the FLS slot once with a null cleanup callback and never call FlsFree at process exit
+// so detached threads cannot observe a freed or recycled index (see __thread_local_data in thread.cpp).
 BOOL CALLBACK __init_frame_alloc_fls(PINIT_ONCE, PVOID, PVOID*) noexcept {
   DWORD __idx = ::FlsAlloc(nullptr);
   if (__idx == FLS_OUT_OF_INDEXES) {
     __frame_alloc_fls_state.store(-1, memory_order_release);
     return TRUE;
   }
+#  if !defined(WINAPI_FAMILY) || WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
   if (HMODULE __mod = ::GetModuleHandleW(L"kernelbase.dll"))
     __frame_alloc_fls_get =
         reinterpret_cast<__fls_get_value2_fn>(reinterpret_cast<void*>(::GetProcAddress(__mod, "FlsGetValue2")));
@@ -145,17 +159,38 @@ BOOL CALLBACK __init_frame_alloc_fls(PINIT_ONCE, PVOID, PVOID*) noexcept {
       __frame_alloc_fls_get =
           reinterpret_cast<__fls_get_value2_fn>(reinterpret_cast<void*>(::GetProcAddress(__mod, "FlsGetValue2")));
   }
+#  endif
   __frame_alloc_fls_index = __idx;
   __frame_alloc_fls_state.store(1, memory_order_release);
   return TRUE;
+}
+
+#elif !defined(__clang__) || __has_feature(cxx_thread_local)
+
+constinit thread_local memory_resource* __current_frame_allocator = nullptr;
+
+#else
+
+constinit __libcpp_exec_once_flag __frame_alloc_tls_once = _LIBCPP_EXEC_ONCE_INITIALIZER;
+constinit __libcpp_tls_key __frame_alloc_tls_key{};
+// 0: uninitialized, 1: active TLS key, -1: key creation failed
+constinit atomic<int> __frame_alloc_tls_state{0};
+
+void __init_frame_alloc_tls() {
+  if (std::__libcpp_tls_create(&__frame_alloc_tls_key, nullptr) == 0)
+    __frame_alloc_tls_state.store(1, memory_order_release);
+  else
+    __frame_alloc_tls_state.store(-1, memory_order_release);
 }
 
 #endif
 
 } // namespace
 
-memory_resource* get_current_frame_allocator() noexcept {
-#if _LIBCPP_HAS_THREADS && defined(_WIN32)
+memory_resource* __get_current_frame_allocator() noexcept {
+#if !_LIBCPP_HAS_THREADS
+  return __current_frame_allocator;
+#elif defined(_WIN32)
   if (__frame_alloc_fls_state.load(memory_order_acquire) <= 0)
     return nullptr;
   if (__frame_alloc_fls_get != nullptr)
@@ -164,13 +199,19 @@ memory_resource* get_current_frame_allocator() noexcept {
   void* __val = ::FlsGetValue(__frame_alloc_fls_index);
   ::SetLastError(__err);
   return static_cast<memory_resource*>(__val);
-#else
+#elif !defined(__clang__) || __has_feature(cxx_thread_local)
   return __current_frame_allocator;
+#else
+  if (__frame_alloc_tls_state.load(memory_order_acquire) <= 0)
+    return nullptr;
+  return static_cast<memory_resource*>(std::__libcpp_tls_get(__frame_alloc_tls_key));
 #endif
 }
 
-void set_current_frame_allocator(memory_resource* __mr) noexcept {
-#if _LIBCPP_HAS_THREADS && defined(_WIN32)
+void __set_current_frame_allocator(memory_resource* __mr) noexcept {
+#if !_LIBCPP_HAS_THREADS
+  __current_frame_allocator = __mr;
+#elif defined(_WIN32)
   int __st = __frame_alloc_fls_state.load(memory_order_acquire);
   if (__st == 0) {
     if (__mr == nullptr)
@@ -185,8 +226,19 @@ void set_current_frame_allocator(memory_resource* __mr) noexcept {
   DWORD __err = ::GetLastError();
   ::FlsSetValue(__frame_alloc_fls_index, __mr);
   ::SetLastError(__err);
-#else
+#elif !defined(__clang__) || __has_feature(cxx_thread_local)
   __current_frame_allocator = __mr;
+#else
+  int __st = __frame_alloc_tls_state.load(memory_order_acquire);
+  if (__st == 0) {
+    if (__mr == nullptr)
+      return;
+    std::__libcpp_execute_once(&__frame_alloc_tls_once, &__init_frame_alloc_tls);
+    __st = __frame_alloc_tls_state.load(memory_order_acquire);
+  }
+  if (__st < 0)
+    return;
+  (void)std::__libcpp_tls_set(__frame_alloc_tls_key, __mr);
 #endif
 }
 

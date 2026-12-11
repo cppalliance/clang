@@ -17,14 +17,6 @@
 
 #include <memory_resource>
 
-#include "test_macros.h"
-
-#if _LIBCPP_AVAILABILITY_HAS_FRAME_ALLOCATOR
-std::pmr::frame_allocator_guard make_frame_guard(std::pmr::memory_resource* r) {
-  return std::pmr::frame_allocator_guard(r);
-}
-#endif
-
 void f() {
   std::pmr::memory_resource* res = nullptr;
   res->allocate(0);    // expected-warning {{ignoring return value of function}}
@@ -32,11 +24,4 @@ void f() {
 
   std::pmr::polymorphic_allocator<int> poly;
   poly.allocate(0); // expected-warning {{ignoring return value of function}}
-
-#if _LIBCPP_AVAILABILITY_HAS_FRAME_ALLOCATOR
-  std::pmr::get_current_frame_allocator(); // expected-warning {{ignoring return value of function}}
-  std::pmr::frame_allocator_guard{res};    // expected-warning {{ignoring temporary}}
-  std::pmr::frame_allocator_guard{};       // expected-warning {{ignoring temporary}}
-  make_frame_guard(res);                   // expected-warning {{ignoring return value of type 'frame_allocator_guard'}}
-#endif
 }

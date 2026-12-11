@@ -26,11 +26,21 @@ namespace pmr {
 
 // P4506R0 coroutine frame allocator customization
 
-[[nodiscard]] _LIBCPP_AVAILABILITY_FRAME_ALLOCATOR _LIBCPP_EXPORTED_FROM_ABI memory_resource*
-get_current_frame_allocator() noexcept;
+_LIBCPP_AVAILABILITY_FRAME_ALLOCATOR _LIBCPP_EXPORTED_FROM_ABI memory_resource*
+__get_current_frame_allocator() noexcept;
 
 _LIBCPP_AVAILABILITY_FRAME_ALLOCATOR _LIBCPP_EXPORTED_FROM_ABI void
-set_current_frame_allocator(memory_resource* __mr) noexcept;
+__set_current_frame_allocator(memory_resource* __mr) noexcept;
+
+[[nodiscard]] inline _LIBCPP_AVAILABILITY_FRAME_ALLOCATOR _LIBCPP_HIDE_FROM_ABI memory_resource*
+get_current_frame_allocator() noexcept {
+  return std::pmr::__get_current_frame_allocator();
+}
+
+inline _LIBCPP_AVAILABILITY_FRAME_ALLOCATOR _LIBCPP_HIDE_FROM_ABI void
+set_current_frame_allocator(memory_resource* __mr) noexcept {
+  std::pmr::__set_current_frame_allocator(__mr);
+}
 
 class [[nodiscard]] _LIBCPP_AVAILABILITY_FRAME_ALLOCATOR frame_allocator_guard {
   memory_resource* __prev_;

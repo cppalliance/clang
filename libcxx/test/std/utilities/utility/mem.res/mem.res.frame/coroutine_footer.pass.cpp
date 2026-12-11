@@ -7,13 +7,12 @@
 //===----------------------------------------------------------------------===//
 
 // UNSUPPORTED: c++03, c++11, c++14, c++17
-// UNSUPPORTED: no-threads
 // UNSUPPORTED: availability-pmr-missing
 // UNSUPPORTED: availability-frame-allocator-missing
 
 // Exercise -O2 optimization so any invalid TLS-address hoisting across co_await
 // suspension points or frame-footer miscompilation surfaces immediately.
-// ADDITIONAL_COMPILE_FLAGS: -O2
+// ADDITIONAL_COMPILE_FLAGS(gcc-style-warnings): -O2
 
 // <memory_resource>
 
@@ -25,6 +24,7 @@
 //  4. Multi-hop cross-suspension allocator propagation via context awaiter + default-constructed
 //     frame_allocator_guard around raw coroutine_handle::resume() (P4506R0 Section 5 Rule 2).
 //  5. Cross-thread suspension/resumption under -O2 (no TLS hoisting) and cross-thread destruction.
+//  6. Inlinable coroutine eligible for [dcl.fct.def.coroutine] HALO elision.
 
 #include <atomic>
 #include <cassert>
@@ -34,10 +34,21 @@
 #include <exception>
 #include <memory>
 #include <memory_resource>
-#include <thread>
 #include <utility>
 
+#include "test_macros.h"
+
+#ifndef TEST_HAS_NO_THREADS
+#  include <thread>
+#  include "make_test_thread.h"
+#endif
+
 namespace {
+
+constexpr std::size_t kFrameAlign =
+    alignof(std::max_align_t) > __STDCPP_DEFAULT_NEW_ALIGNMENT__
+        ? alignof(std::max_align_t)
+        : __STDCPP_DEFAULT_NEW_ALIGNMENT__;
 
 struct CountingResource final : std::pmr::memory_resource {
   std::atomic<int> allocs{0};
@@ -65,7 +76,7 @@ struct FrameAllocPromiseBase {
     if (!mr)
       mr = std::pmr::get_default_resource();
     std::size_t total = size + sizeof(std::pmr::memory_resource*);
-    void* raw         = mr->allocate(total, alignof(std::max_align_t));
+    void* raw         = mr->allocate(total, kFrameAlign);
     std::memcpy(static_cast<char*>(raw) + size, &mr, sizeof(mr));
     return raw;
   }
@@ -83,7 +94,7 @@ struct FrameAllocPromiseBase {
   static void operator delete(void* ptr, std::size_t size) noexcept {
     std::pmr::memory_resource* mr = nullptr;
     std::memcpy(&mr, static_cast<char*>(ptr) + size, sizeof(mr));
-    mr->deallocate(ptr, size + sizeof(std::pmr::memory_resource*), alignof(std::max_align_t));
+    mr->deallocate(ptr, size + sizeof(std::pmr::memory_resource*), kFrameAlign);
   }
 };
 
@@ -126,6 +137,23 @@ struct Task {
   }
   T await_resume() noexcept { return std::move(h.promise().value); }
 };
+
+TEST_NOINLINE Task<int> leaf(int x) { co_return x * 2; }
+
+Task<int> inline_elidable_leaf(int x) { co_return x * 3; }
+
+TEST_NOINLINE Task<int> hybrid_leaf(std::allocator_arg_t, std::pmr::polymorphic_allocator<std::byte>, int x) {
+  co_return x + 100;
+}
+
+TEST_NOINLINE Task<int> parent_with_child_guard(std::pmr::memory_resource* child_mr, int x) {
+  std::pmr::frame_allocator_guard guard(child_mr);
+  auto child = leaf(x);
+  guard.restore();
+  co_return co_await child;
+}
+
+#ifndef TEST_HAS_NO_THREADS
 
 // Context-propagating task that captures its frame allocator at construction and
 // re-establishes it in TLS upon initial entry and after every co_await resumption.
@@ -188,50 +216,35 @@ struct ContextTask {
   }
 };
 
-struct SwitchToWorker {
-  std::thread* worker;
-  std::pmr::memory_resource** worker_slot_after_resume = nullptr;
-
+// Enqueues the suspended handle for out-of-band resumption on a worker thread once
+// await_suspend has completely returned on the suspending thread.
+struct EnqueueForWorker {
+  std::coroutine_handle<>* slot;
   bool await_ready() noexcept { return false; }
-  void await_suspend(std::coroutine_handle<> h) {
-    std::pmr::memory_resource** out = worker_slot_after_resume;
-    *worker                         = std::thread([h, out] {
-      {
-        // P4506R0 Section 5 Rule 2: raw .resume() wrapped in default-constructed guard
-        std::pmr::frame_allocator_guard resume_guard;
-        h.resume();
-      }
-      if (out)
-        *out = std::pmr::get_current_frame_allocator();
-    });
-  }
+  void await_suspend(std::coroutine_handle<> h) noexcept { *slot = h; }
   void await_resume() noexcept {}
 };
 
-__attribute__((noinline)) Task<int> leaf(int x) { co_return x * 2; }
-
-Task<int> inline_elidable_leaf(int x) { co_return x * 3; }
-
-__attribute__((noinline)) Task<int>
-hybrid_leaf(std::allocator_arg_t, std::pmr::polymorphic_allocator<std::byte>, int x) {
-  co_return x + 100;
+void resume_on_worker_thread(std::coroutine_handle<> h, std::pmr::memory_resource** worker_slot_after_resume) {
+  std::thread worker = support::make_test_thread([h, worker_slot_after_resume] {
+    {
+      // P4506R0 Section 5 Rule 2: raw .resume() wrapped in default-constructed guard
+      std::pmr::frame_allocator_guard resume_guard;
+      h.resume();
+    }
+    if (worker_slot_after_resume)
+      *worker_slot_after_resume = std::pmr::get_current_frame_allocator();
+  });
+  worker.join();
 }
 
-__attribute__((noinline)) Task<int> parent_with_child_guard(std::pmr::memory_resource* child_mr, int x) {
-  std::pmr::frame_allocator_guard guard(child_mr);
-  auto child = leaf(x);
-  guard.restore();
-  co_return co_await child;
-}
-
-__attribute__((noinline)) ContextTask<int>
-multi_hop_chain(std::thread* worker, std::pmr::memory_resource** worker_slot_after_resume) {
+TEST_NOINLINE ContextTask<int> multi_hop_chain(std::coroutine_handle<>* out_suspended) {
   // Before suspension: env_alloc was installed by InitialAwaiter::await_resume
   auto first_child = leaf(10);
   int a            = co_await first_child;
 
   // Hop across OS threads; RestoreAllocAwaiter::await_resume re-establishes env_alloc on worker
-  co_await SwitchToWorker{worker, worker_slot_after_resume};
+  co_await EnqueueForWorker{out_suspended};
 
   // Second child created after suspension on worker thread still inherits env_alloc
   auto second_child = leaf(11);
@@ -239,27 +252,33 @@ multi_hop_chain(std::thread* worker, std::pmr::memory_resource** worker_slot_aft
   co_return a + b;
 }
 
-__attribute__((noinline)) Task<int> cross_thread_coro(
-    std::thread* worker, std::pmr::memory_resource* worker_child_mr, std::pmr::memory_resource** seen_on_worker) {
+TEST_NOINLINE Task<int> cross_thread_coro(
+    std::coroutine_handle<>* out_suspended,
+    std::pmr::memory_resource* expected_parent_mr,
+    std::pmr::memory_resource* worker_child_mr,
+    std::pmr::memory_resource** seen_on_worker) {
   std::pmr::memory_resource* before_suspend = std::pmr::get_current_frame_allocator();
-  co_await SwitchToWorker{worker, nullptr};
+  co_await EnqueueForWorker{out_suspended};
   std::pmr::memory_resource* after_suspend = std::pmr::get_current_frame_allocator();
-  assert(before_suspend != after_suspend || before_suspend == nullptr);
+  assert(before_suspend == expected_parent_mr);
+  assert(after_suspend == nullptr);
   *seen_on_worker = after_suspend;
 
   std::pmr::frame_allocator_guard guard(worker_child_mr);
   auto child = leaf(21);
   guard.restore();
   int v = co_await child;
-  // Mutate worker TLS inside coroutine to verify SwitchToWorker's default guard cleans it up
+  // Mutate worker TLS inside coroutine to verify worker's default guard cleans it up
   std::pmr::set_current_frame_allocator(worker_child_mr);
   co_return v;
 }
 
+#endif // TEST_HAS_NO_THREADS
+
 } // namespace
 
 int main(int, char**) {
-  CountingResource r_default, r_parent, r_child, r_explicit, r_chain, r_worker_child;
+  CountingResource r_default, r_parent, r_child, r_explicit;
   std::pmr::memory_resource* prev_default = std::pmr::set_default_resource(&r_default);
 
   // 1. Default fallback when current frame allocator is nullptr
@@ -297,12 +316,15 @@ int main(int, char**) {
   assert(r_explicit.allocs == 1 && r_explicit.deallocs == 1 && r_explicit.live_bytes == 0);
   assert(r_parent.allocs == 2 && r_parent.deallocs == 2 && r_parent.live_bytes == 0);
 
+#ifndef TEST_HAS_NO_THREADS
+  CountingResource r_chain, r_worker_child;
+
   // 4. Multi-hop cross-suspension propagation + worker raw-resume guard protection
   {
-    std::thread worker;
+    std::coroutine_handle<> suspended{};
     std::pmr::memory_resource* worker_slot_after_resume = &r_chain;
     std::pmr::frame_allocator_guard g(&r_chain);
-    auto ct = multi_hop_chain(&worker, &worker_slot_after_resume);
+    auto ct = multi_hop_chain(&suspended);
     g.restore();
 
     {
@@ -310,7 +332,9 @@ int main(int, char**) {
       ct.h.resume();
     }
     assert(std::pmr::get_current_frame_allocator() == nullptr);
-    worker.join();
+    assert(suspended != nullptr);
+
+    resume_on_worker_thread(suspended, &worker_slot_after_resume);
     // Worker's default frame_allocator_guard restored nullptr despite inner RestoreAllocAwaiter writes
     assert(worker_slot_after_resume == nullptr);
     assert(ct.h.promise().value == 42);
@@ -320,28 +344,34 @@ int main(int, char**) {
 
   // 5. Cross-thread suspension/resumption under -O2 (no TLS hoisting) + destruction on third thread
   {
-    std::thread worker;
+    std::coroutine_handle<> suspended{};
     std::pmr::memory_resource* seen_on_worker = &r_parent;
     std::pmr::frame_allocator_guard g(&r_parent);
-    auto t = cross_thread_coro(&worker, &r_worker_child, &seen_on_worker);
+    auto t = cross_thread_coro(&suspended, &r_parent, &r_worker_child, &seen_on_worker);
     // Keep &r_parent active during initial resume so before_suspend observes &r_parent on main thread
     t.h.resume();
-    worker.join();
+    assert(suspended != nullptr);
+
+    std::pmr::memory_resource* worker_after = &r_parent;
+    resume_on_worker_thread(suspended, &worker_after);
     assert(seen_on_worker == nullptr);
+    assert(worker_after == nullptr);
     assert(t.h.promise().value == 42);
 
     // Destroy frame on a third thread whose TLS is set to null_memory_resource(), proving
     // operator delete uses the trailing footer rather than TLS.
-    auto handle = std::exchange(t.h, {});
-    std::thread destroyer([handle] {
+    auto handle             = std::exchange(t.h, {});
+    std::thread destroy_thr = support::make_test_thread([handle] {
       std::pmr::frame_allocator_guard poison(std::pmr::null_memory_resource());
       handle.destroy();
     });
-    destroyer.join();
+    destroy_thr.join();
     assert(std::pmr::get_current_frame_allocator() == &r_parent);
   }
   assert(r_parent.allocs == 3 && r_parent.deallocs == 3 && r_parent.live_bytes == 0);
   assert(r_worker_child.allocs == 1 && r_worker_child.deallocs == 1 && r_worker_child.live_bytes == 0);
+#endif // TEST_HAS_NO_THREADS
+
   assert(r_default.allocs == 1 && r_default.deallocs == 1 && r_default.live_bytes == 0);
 
   // 6. Inlinable coroutine eligible for [dcl.fct.def.coroutine] HALO elision stays balanced

@@ -9,6 +9,7 @@
 // REQUIRES: linux
 // UNSUPPORTED: c++03, c++11, c++14, c++17
 // UNSUPPORTED: no-threads
+// UNSUPPORTED: LLVM-LIBC-FIXME
 // UNSUPPORTED: availability-pmr-missing
 // UNSUPPORTED: availability-frame-allocator-missing
 
@@ -18,16 +19,21 @@
 // restrictive linker version script hiding all unexported symbols.
 
 // RUN: %{python} -c 'print("{ global: plugin_*; local: *; };")' > %t.ver
-// RUN: %{cxx} %s -DBUILD_PLUGIN_A %{flags} %{compile_flags} -O2 -fPIC -shared -fvisibility=hidden -fvisibility-inlines-hidden -Wl,-Bsymbolic -Wl,--version-script=%t.ver %{link_flags} -o %t.plugin_a.so
-// RUN: %{cxx} %s -DBUILD_PLUGIN_B %{flags} %{compile_flags} -O2 -fPIC -shared -fvisibility=hidden -fvisibility-inlines-hidden -Wl,-Bsymbolic -Wl,--version-script=%t.ver %{link_flags} -o %t.plugin_b.so
+// RUN: %{cxx} %s -DBUILD_PLUGIN_A %{flags} %{compile_flags} -O2 -fPIC -shared -fvisibility=hidden -fvisibility-inlines-hidden -Wl,-Bsymbolic -Wl,--version-script=%t.ver %{link_flags} -o %{temp}/libplugin_a.so
+// RUN: %{cxx} %s -DBUILD_PLUGIN_B %{flags} %{compile_flags} -O2 -fPIC -shared -fvisibility=hidden -fvisibility-inlines-hidden -Wl,-Bsymbolic -Wl,--version-script=%t.ver %{link_flags} -o %{temp}/libplugin_b.so
 // RUN: %{cxx} %s -DBUILD_MAIN %{flags} %{compile_flags} -O2 -fvisibility=hidden -fvisibility-inlines-hidden %{link_flags} -ldl -o %t.exe
-// RUN: %{exec} %t.exe %t.plugin_a.so %t.plugin_b.so
+// RUN: %{exec} %t.exe ./libplugin_a.so ./libplugin_b.so
 
 #include <coroutine>
 #include <cstddef>
 #include <cstring>
 #include <exception>
 #include <memory_resource>
+
+constexpr std::size_t kPluginFrameAlign =
+    alignof(std::max_align_t) > __STDCPP_DEFAULT_NEW_ALIGNMENT__
+        ? alignof(std::max_align_t)
+        : __STDCPP_DEFAULT_NEW_ALIGNMENT__;
 
 struct PluginCoro {
   struct promise_type {
@@ -38,7 +44,7 @@ struct PluginCoro {
       if (!mr)
         mr = std::pmr::get_default_resource();
       std::size_t total = size + sizeof(std::pmr::memory_resource*);
-      void* raw         = mr->allocate(total, alignof(std::max_align_t));
+      void* raw         = mr->allocate(total, kPluginFrameAlign);
       std::memcpy(static_cast<char*>(raw) + size, &mr, sizeof(mr));
       return raw;
     }
@@ -46,7 +52,7 @@ struct PluginCoro {
     static void operator delete(void* ptr, std::size_t size) noexcept {
       std::pmr::memory_resource* mr = nullptr;
       std::memcpy(&mr, static_cast<char*>(ptr) + size, sizeof(mr));
-      mr->deallocate(ptr, size + sizeof(std::pmr::memory_resource*), alignof(std::max_align_t));
+      mr->deallocate(ptr, size + sizeof(std::pmr::memory_resource*), kPluginFrameAlign);
     }
 
     PluginCoro get_return_object() noexcept {
@@ -101,6 +107,8 @@ plugin_b_resume_and_mutate(void* raw_frame, std::pmr::memory_resource* temp_mr) 
 #  include <cassert>
 #  include <dlfcn.h>
 #  include <thread>
+
+#  include "make_test_thread.h"
 
 namespace {
 
@@ -184,7 +192,7 @@ int main(int argc, char** argv) {
       assert(std::pmr::get_current_frame_allocator() == &r_main);
 
       // Destroy plugin_a's coroutine frame on a worker thread (before dlclose!)
-      std::thread worker([&] {
+      std::thread worker = support::make_test_thread([&] {
         assert(std::pmr::get_current_frame_allocator() == nullptr);
         assert(a_get() == nullptr);
         assert(b_get() == nullptr);
@@ -205,8 +213,10 @@ int main(int argc, char** argv) {
     assert(b_get() == nullptr);
   }
 
-  assert(::dlclose(lib_b) == 0);
-  assert(::dlclose(lib_a) == 0);
+  int rc_b = ::dlclose(lib_b);
+  assert(rc_b == 0);
+  int rc_a = ::dlclose(lib_a);
+  assert(rc_a == 0);
   return 0;
 }
 

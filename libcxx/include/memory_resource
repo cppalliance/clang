@@ -40,9 +40,9 @@ namespace std::pmr {
   memory_resource* null_memory_resource() noexcept;
 
   // Coroutine frame allocator
-  memory_resource* get_current_frame_allocator() noexcept;
+  [[nodiscard]] memory_resource* get_current_frame_allocator() noexcept;
   void set_current_frame_allocator(memory_resource* mr) noexcept;
-  class frame_allocator_guard;
+  class [[nodiscard]] frame_allocator_guard;
 
   // Pool resource classes
   struct pool_options;

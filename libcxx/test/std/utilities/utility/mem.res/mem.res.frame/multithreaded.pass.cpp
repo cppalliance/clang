@@ -13,8 +13,8 @@
 
 // <memory_resource>
 
-// Per-thread isolation of get_current_frame_allocator, set_current_frame_allocator,
-// and frame_allocator_guard across concurrent threads.
+// Per-thread isolation and concurrent first-use initialization of
+// get_current_frame_allocator, set_current_frame_allocator, and frame_allocator_guard.
 
 #include <atomic>
 #include <cassert>
@@ -22,6 +22,18 @@
 #include <memory_resource>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
+#include "make_test_thread.h"
 
 namespace {
 
@@ -45,9 +57,17 @@ int main(int, char**) {
   DummyResource worker_res[kNumThreads];
   DummyResource scratch_res[kNumThreads];
 
-  std::pmr::frame_allocator_guard main_guard(&main_res);
-  assert(std::pmr::get_current_frame_allocator() == &main_res);
+#ifdef _WIN32
+  // Verify uninitialized get() and set(nullptr) preserve Win32 GetLastError()
+  ::SetLastError(0x13572468UL);
+  assert(std::pmr::get_current_frame_allocator() == nullptr);
+  assert(::GetLastError() == 0x13572468UL);
+  std::pmr::set_current_frame_allocator(nullptr);
+  assert(::GetLastError() == 0x13572468UL);
+#endif
 
+  // Spawn all worker threads BEFORE the first non-null set_current_frame_allocator call
+  // in the process so concurrent threads genuinely race on lazy one-time slot initialization.
   std::atomic<int> ready{0};
   std::atomic<bool> go{false};
 
@@ -55,13 +75,17 @@ int main(int, char**) {
   threads.reserve(kNumThreads);
 
   for (int i = 0; i < kNumThreads; ++i) {
-    threads.emplace_back([&, i] {
-      // Newly spawned thread must start with nullptr even while main thread holds &main_res
+    threads.push_back(support::make_test_thread([&, i] {
       assert(std::pmr::get_current_frame_allocator() == nullptr);
 
       ready.fetch_add(1, std::memory_order_release);
-      while (!go.load(std::memory_order_acquire)) {
-      }
+      while (!go.load(std::memory_order_acquire))
+        std::this_thread::yield();
+
+#ifdef _WIN32
+      const DWORD expected_err = 0x1000UL + static_cast<DWORD>(i);
+      ::SetLastError(expected_err);
+#endif
 
       for (int iter = 0; iter < kIterations; ++iter) {
         assert(std::pmr::get_current_frame_allocator() == nullptr);
@@ -76,22 +100,30 @@ int main(int, char**) {
         }
         assert(std::pmr::get_current_frame_allocator() == nullptr);
       }
-    });
+
+#ifdef _WIN32
+      assert(::GetLastError() == expected_err);
+#endif
+    }));
   }
 
-  while (ready.load(std::memory_order_acquire) != kNumThreads) {
-  }
+  while (ready.load(std::memory_order_acquire) != kNumThreads)
+    std::this_thread::yield();
+
   go.store(true, std::memory_order_release);
 
-  for (int iter = 0; iter < kIterations; ++iter) {
+  {
+    std::pmr::frame_allocator_guard main_guard(&main_res);
+    for (int iter = 0; iter < kIterations; ++iter) {
+      assert(std::pmr::get_current_frame_allocator() == &main_res);
+    }
+
+    for (auto& t : threads)
+      t.join();
+
     assert(std::pmr::get_current_frame_allocator() == &main_res);
   }
 
-  for (auto& t : threads)
-    t.join();
-
-  assert(std::pmr::get_current_frame_allocator() == &main_res);
-  main_guard.restore();
   assert(std::pmr::get_current_frame_allocator() == nullptr);
   return 0;
 }
