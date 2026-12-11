@@ -112,4 +112,44 @@ struct suspend_never {
   void await_resume() noexcept {}
 };
 
+#if __cplusplus >= 202002L
+class frame_cb;
+
+template <void (*_Fn)(frame_cb *)>
+inline constexpr bool __is_nonnull_frame_cb_resume_v = true;
+template <>
+inline constexpr bool __is_nonnull_frame_cb_resume_v<nullptr> = false;
+
+template <void (*_Fn)(frame_cb *) noexcept>
+inline constexpr bool __is_nonnull_frame_cb_destroy_v = true;
+template <>
+inline constexpr bool __is_nonnull_frame_cb_destroy_v<nullptr> = false;
+
+template <void (*_Resume)(frame_cb *), void (*_Destroy)(frame_cb *) noexcept>
+  requires(__is_nonnull_frame_cb_resume_v<_Resume> &&
+           __is_nonnull_frame_cb_destroy_v<_Destroy>)
+struct frame_cb_target {};
+
+class frame_cb {
+  [[_Clang::__no_field_protection__]] void *__resume_;
+  [[_Clang::__no_field_protection__]] void *__destroy_;
+
+protected:
+  ~frame_cb() = default;
+
+public:
+  template <void (*_Resume)(frame_cb *), void (*_Destroy)(frame_cb *) noexcept>
+  explicit constexpr frame_cb(frame_cb_target<_Resume, _Destroy>) noexcept
+      : __resume_(__builtin_coro_fn_ptr(_Resume)),
+        __destroy_(__builtin_coro_fn_ptr(_Destroy)) {}
+
+  frame_cb(const frame_cb &) = delete;
+  frame_cb &operator=(const frame_cb &) = delete;
+
+  [[nodiscard]] coroutine_handle<> handle() noexcept {
+    return coroutine_handle<>::from_address(this);
+  }
+};
+#endif
+
 } // namespace std

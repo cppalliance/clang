@@ -2494,6 +2494,19 @@ ConstantLValueEmitter::VisitCallExpr(const CallExpr *E) {
     return CGM.GetFunctionStart(
         E->getArg(0)->getAsBuiltinConstantDeclRef(CGM.getContext()));
 
+  if (builtin == Builtin::BI__builtin_coro_fn_ptr) {
+    const FunctionDecl *FD = E->getCoroFnPtrDecl();
+    if (!FD || FD->isImmediateFunction())
+      return nullptr;
+    if (CGM.getTarget().getTriple().getArch() == llvm::Triple::x86 &&
+        CGM.getCodeGenOpts().NumRegisterParameters != 0 &&
+        !FD->getType()->castAs<FunctionProtoType>()->getHasRegParm())
+      CGM.Error(E->getExprLoc(),
+                "function passed to '__builtin_coro_fn_ptr' must specify "
+                "'regparm(0)' when '-mregparm' is enabled");
+    return CGM.getRawFunctionPointer(FD);
+  }
+
   if (builtin == Builtin::BI__builtin_ptrauth_sign_constant)
     return emitPointerAuthSignConstant(E);
 

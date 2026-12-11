@@ -6432,6 +6432,22 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
     return EmitCoroutineIntrinsic(E, Intrinsic::coro_size);
   case Builtin::BI__builtin_coro_align:
     return EmitCoroutineIntrinsic(E, Intrinsic::coro_align);
+  case Builtin::BI__builtin_coro_fn_ptr: {
+    const FunctionDecl *FD = E->getCoroFnPtrDecl();
+    if (!FD || FD->isImmediateFunction()) {
+      CGM.ErrorUnsupported(E, "immediate function in '__builtin_coro_fn_ptr'");
+      return RValue::get(llvm::PoisonValue::get(ConvertType(E->getType())));
+    }
+    if (CGM.getTarget().getTriple().getArch() == llvm::Triple::x86 &&
+        CGM.getCodeGenOpts().NumRegisterParameters != 0 &&
+        !FD->getType()->castAs<FunctionProtoType>()->getHasRegParm())
+      CGM.Error(E->getExprLoc(),
+                "function passed to '__builtin_coro_fn_ptr' must specify "
+                "'regparm(0)' when '-mregparm' is enabled");
+    llvm::Value *Ptr = CGM.getRawFunctionPointer(FD);
+    return RValue::get(Builder.CreatePointerBitCastOrAddrSpaceCast(
+        Ptr, ConvertType(E->getType())));
+  }
 
   // OpenCL v2.0 s6.13.16.2, Built-in pipe read and write functions
   case Builtin::BIread_pipe:
