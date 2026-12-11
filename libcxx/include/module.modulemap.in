@@ -2444,6 +2444,7 @@ module std {
   module coroutine {
     module coroutine_handle         { header "__coroutine/coroutine_handle.h" }
     module coroutine_traits         { header "__coroutine/coroutine_traits.h" }
+    module frame_cb                 { header "__coroutine/frame_cb.h" }
     module noop_coroutine_handle    { header "__coroutine/noop_coroutine_handle.h" }
     module trivial_awaitables       { header "__coroutine/trivial_awaitables.h" }
 

@@ -84,6 +84,16 @@ void test() {
       // expected-warning@+1 {{ignoring return value of function declared with 'nodiscard' attribute}}
       std::noop_coroutine();
     }
+    {
+      struct TestFrameCb : std::frame_cb {
+        static void on_resume(std::frame_cb*) {}
+        static void on_destroy(std::frame_cb*) noexcept {}
+        TestFrameCb() : std::frame_cb(std::frame_cb_target<&on_resume, &on_destroy>{}) {}
+      } cb;
+
+      // expected-warning@+1 {{ignoring return value of function declared with 'nodiscard' attribute}}
+      cb.handle();
+    }
   }
 #endif
 

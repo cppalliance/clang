@@ -30,4 +30,8 @@ export namespace std {
   // [coroutine.trivial.awaitables], trivial awaitables
   using std::suspend_always;
   using std::suspend_never;
+
+  // [coroutine.frame.cb], callback coroutine frames
+  using std::frame_cb;
+  using std::frame_cb_target;
 } // namespace std

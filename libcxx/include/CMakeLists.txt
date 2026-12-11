@@ -347,6 +347,7 @@ set(files
   __configuration/utility.h
   __coroutine/coroutine_handle.h
   __coroutine/coroutine_traits.h
+  __coroutine/frame_cb.h
   __coroutine/noop_coroutine_handle.h
   __coroutine/trivial_awaitables.h
   __cstddef/byte.h

@@ -34,6 +34,11 @@ noop_coroutine_handle noop_coroutine() noexcept;
 // [coroutine.trivial.awaitables]
 struct suspend_never;
 struct suspend_always;
+// [coroutine.frame.cb]
+class frame_cb;
+template <void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
+  requires see below
+struct frame_cb_target {};
 } // namespace std
 
  */
@@ -46,6 +51,7 @@ struct suspend_always;
 #  if _LIBCPP_STD_VER >= 20
 #    include <__coroutine/coroutine_handle.h>
 #    include <__coroutine/coroutine_traits.h>
+#    include <__coroutine/frame_cb.h>
 #    include <__coroutine/noop_coroutine_handle.h>
 #    include <__coroutine/trivial_awaitables.h>
 #  endif // _LIBCPP_STD_VER >= 20
