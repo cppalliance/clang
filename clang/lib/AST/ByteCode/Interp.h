@@ -1298,7 +1298,8 @@ static inline bool IsOpaqueConstantCall(const CallExpr *E) {
   return (Builtin == Builtin::BI__builtin___CFStringMakeConstantString ||
           Builtin == Builtin::BI__builtin___NSStringMakeConstantString ||
           Builtin == Builtin::BI__builtin_ptrauth_sign_constant ||
-          Builtin == Builtin::BI__builtin_function_start);
+          Builtin == Builtin::BI__builtin_function_start ||
+          Builtin == Builtin::BI__builtin_coro_fn_ptr);
 }
 
 bool arePotentiallyOverlappingStringLiterals(const Pointer &LHS,
@@ -1329,6 +1330,18 @@ inline bool CmpHelperEQ<Pointer>(InterpState &S, CodePtr OpPC, CompareFn Fn) {
 
   // p == nullptr or nullptr == p.
   if (RHS.isZero() || LHS.isZero()) {
+    for (const auto &P : {LHS, RHS}) {
+      if (P.isZero() || !P.pointsToLiteral())
+        continue;
+      if (const auto *CE =
+              dyn_cast_if_present<CallExpr>(P.getDeclDesc()->asExpr());
+          CE && CE->getBuiltinCallee() == Builtin::BI__builtin_coro_fn_ptr) {
+        const SourceInfo &Loc = S.Current->getSource(OpPC);
+        S.FFDiag(Loc, diag::note_constexpr_opaque_call_comparison)
+            << P.toDiagnosticString(S.getASTContext());
+        return false;
+      }
+    }
     S.Stk.push<BoolT>(BoolT::from(Fn(ComparisonCategoryResult::Unordered)));
     return true;
   }
@@ -2577,6 +2590,14 @@ std::optional<Pointer> OffsetHelper(InterpState &S, CodePtr OpPC,
   }
 
   assert(Ptr.isBlockPointer());
+  if (Ptr.pointsToLiteral()) {
+    if (const auto *CE =
+            dyn_cast_if_present<CallExpr>(Ptr.getDeclDesc()->asExpr());
+        CE && IsOpaqueConstantCall(CE)) {
+      clang::interp::Invalid(S, OpPC);
+      return std::nullopt;
+    }
+  }
 
   uint64_t MaxIndex = static_cast<uint64_t>(Ptr.getNumElems());
   uint64_t Index;

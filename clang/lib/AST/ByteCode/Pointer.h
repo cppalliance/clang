@@ -746,6 +746,9 @@ public:
       return false;
 
     assert(isBlockPointer());
+    if (const auto *CE = dyn_cast_if_present<CallExpr>(getDeclDesc()->asExpr()))
+      if (const FunctionDecl *FD = CE->getCoroFnPtrDecl())
+        return FD->isWeak();
     return BS.Pointee->isWeak();
   }
   /// Checks if the object is active.

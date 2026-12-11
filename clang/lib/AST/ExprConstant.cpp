@@ -1941,13 +1941,21 @@ static bool IsOpaqueConstantCall(const CallExpr *E) {
   return (Builtin == Builtin::BI__builtin___CFStringMakeConstantString ||
           Builtin == Builtin::BI__builtin___NSStringMakeConstantString ||
           Builtin == Builtin::BI__builtin_ptrauth_sign_constant ||
-          Builtin == Builtin::BI__builtin_function_start);
+          Builtin == Builtin::BI__builtin_function_start ||
+          Builtin == Builtin::BI__builtin_coro_fn_ptr);
 }
 
 static bool IsOpaqueConstantCall(const LValue &LVal) {
   const auto *BaseExpr =
       llvm::dyn_cast_if_present<CallExpr>(LVal.Base.dyn_cast<const Expr *>());
   return BaseExpr && IsOpaqueConstantCall(BaseExpr);
+}
+
+static const FunctionDecl *GetCoroFnPtrDecl(APValue::LValueBase Base) {
+  if (const auto *CE =
+          llvm::dyn_cast_if_present<CallExpr>(Base.dyn_cast<const Expr *>()))
+    return CE->getCoroFnPtrDecl();
+  return nullptr;
 }
 
 static bool IsGlobalLValue(APValue::LValueBase B) {
@@ -2117,6 +2125,8 @@ static bool ArePotentiallyOverlappingStringLiterals(const EvalInfo &Info,
 }
 
 static bool IsWeakLValue(const LValue &Value) {
+  if (const FunctionDecl *FD = GetCoroFnPtrDecl(Value.Base))
+    return FD->isWeak();
   const ValueDecl *Decl = GetLValueBaseDecl(Value);
   return Decl && Decl->isWeak();
 }
@@ -2216,6 +2226,10 @@ static bool CheckLValueConstantExpression(EvalInfo &Info, SourceLocation Loc,
   // C++20 restrictions here; additional syntactic and semantic restrictions
   // are applied elsewhere.
   if (isTemplateArgument(Kind)) {
+    if (IsOpaqueConstantCall(LVal)) {
+      Info.FFDiag(Loc, diag::note_invalid_subexpr_in_const_expr);
+      return false;
+    }
     int InvalidBaseKind = -1;
     StringRef Ident;
     if (Base.is<TypeInfoLValue>())
@@ -2238,11 +2252,18 @@ static bool CheckLValueConstantExpression(EvalInfo &Info, SourceLocation Loc,
     }
   }
 
-  if (auto *FD = dyn_cast_or_null<FunctionDecl>(BaseVD);
-      FD && FD->isImmediateFunction()) {
+  const FunctionDecl *CheckFD = dyn_cast_or_null<FunctionDecl>(BaseVD);
+  if (!CheckFD)
+    CheckFD = GetCoroFnPtrDecl(Base);
+  if (CheckFD && CheckFD->isImmediateFunction()) {
     Info.FFDiag(Loc, diag::note_consteval_address_accessible)
         << !Type->isAnyPointerType();
-    Info.Note(FD->getLocation(), diag::note_declared_at);
+    Info.Note(CheckFD->getLocation(), diag::note_declared_at);
+    return false;
+  }
+  if (const FunctionDecl *CoroFD = GetCoroFnPtrDecl(Base);
+      CoroFD && !isForManglingOnly(Kind) && CoroFD->hasAttr<DLLImportAttr>()) {
+    Info.FFDiag(Loc, diag::note_invalid_subexpr_in_const_expr);
     return false;
   }
 
@@ -2603,6 +2624,8 @@ static bool EvalPointerValueAsBool(const APValue &Value, bool &Result) {
   // We have a non-null base.  These are generally known to be true, but if it's
   // a weak declaration it can be null at runtime.
   Result = true;
+  if (const FunctionDecl *FD = GetCoroFnPtrDecl(Value.getLValueBase()))
+    return !FD->isWeak();
   const ValueDecl *Decl = Value.getLValueBase().dyn_cast<const ValueDecl*>();
   return !Decl || !Decl->isWeak();
 }

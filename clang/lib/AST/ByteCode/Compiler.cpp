@@ -6064,7 +6064,8 @@ bool Compiler<Emitter>::VisitBuiltinCallExpr(const CallExpr *E,
   if (BuiltinID == Builtin::BI__builtin___CFStringMakeConstantString ||
       BuiltinID == Builtin::BI__builtin___NSStringMakeConstantString ||
       BuiltinID == Builtin::BI__builtin_ptrauth_sign_constant ||
-      BuiltinID == Builtin::BI__builtin_function_start) {
+      BuiltinID == Builtin::BI__builtin_function_start ||
+      BuiltinID == Builtin::BI__builtin_coro_fn_ptr) {
     if (DiscardResult)
       return true;
     return this->emitDummyPtr(E, E);
