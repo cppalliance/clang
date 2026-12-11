@@ -4475,6 +4475,37 @@ Instruction *InstCombinerImpl::visitCallInst(CallInst &CI) {
           *II, Builder.CreateZExtOrTrunc(II->getArgOperand(0), II->getType()));
     return nullptr;
   }
+  case Intrinsic::coro_subfn_addr: {
+    // Lower resume (0) and destroy (1) slot lookups on non-coroutine stack
+    // allocas and globals (such as C++ std::frame_cb objects) early so SROA,
+    // InstCombine, and the CGSCC inliner can devirtualize and inline callbacks
+    // before CoroCleanup. Leave presplit coroutines and @llvm.coro.begin /
+    // @llvm.coro.noop frames intact for CoroSplit, CoroElide, and CoroCleanup.
+    if (II->getFunction()->isPresplitCoroutine())
+      break;
+    auto *IndexVal = dyn_cast<ConstantInt>(II->getArgOperand(1));
+    if (!IndexVal || IndexVal->uge(2))
+      break;
+    Value *FramePtr = II->getArgOperand(0);
+    Value *UO = getUnderlyingObject(FramePtr);
+    if (!isa<AllocaInst>(UO) && !isa<GlobalVariable>(UO))
+      break;
+    const DataLayout &DL = getDataLayout();
+    Value *SlotPtr = FramePtr;
+    if (IndexVal->isOne()) {
+      uint64_t SlotOffset = DL.getTypeAllocSize(II->getType()).getFixedValue();
+      unsigned IdxWidth = DL.getIndexTypeSizeInBits(FramePtr->getType());
+      if (!isIntN(IdxWidth, SlotOffset))
+        break;
+      Value *Offset =
+          ConstantInt::get(DL.getIndexType(FramePtr->getType()), SlotOffset);
+      SlotPtr = Builder.CreatePtrAdd(FramePtr, Offset, "",
+                                     GEPNoWrapFlags::inBounds() |
+                                         GEPNoWrapFlags::noUnsignedWrap());
+    }
+    return new LoadInst(II->getType(), SlotPtr, "", /*isVolatile=*/false,
+                        DL.getABITypeAlign(II->getType()));
+  }
   default: {
     // Handle target specific intrinsics
     std::optional<Instruction *> V = targetInstCombineIntrinsic(*II);

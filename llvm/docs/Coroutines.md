@@ -873,6 +873,11 @@ The argument is a handle to a suspended coroutine.
 When possible, the `coro.resume` intrinsic is replaced with a direct call to the
 coroutine resume function. Otherwise it is replaced with an indirect call based
 on the function pointer for the resume function stored in the coroutine frame.
+When the underlying frame storage in a non-presplit function is a stack `alloca`
+or global variable (for example, a C++ `std::frame_cb` callback object rather
+than a `@llvm.coro.begin` or `@llvm.coro.noop` handle), `InstCombine` lowers the
+`llvm.coro.subfn.addr` slot lookup early so `SROA` and the CGSCC inliner can
+devirtualize and inline the callback directly.
 Resuming a coroutine that is not suspended leads to undefined behavior.
 
 (coro.done)=
