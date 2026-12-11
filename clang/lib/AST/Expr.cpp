@@ -245,6 +245,22 @@ Expr::getAsBuiltinConstantDeclRef(const ASTContext &Context) const {
   return nullptr;
 }
 
+const FunctionDecl *CallExpr::getCoroFnPtrDecl() const {
+  if (getBuiltinCallee() != Builtin::BI__builtin_coro_fn_ptr ||
+      getNumArgs() < 1)
+    return nullptr;
+  const Expr *E = getArg(0)->IgnoreParenImpCasts();
+  while (const auto *S = dyn_cast<SubstNonTypeTemplateParmExpr>(E))
+    E = S->getReplacement()->IgnoreParenImpCasts();
+  if (const auto *UO = dyn_cast<UnaryOperator>(E);
+      UO && UO->getOpcode() == UO_AddrOf)
+    E = UO->getSubExpr()->IgnoreParenImpCasts();
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+    if (const auto *FD = dyn_cast<FunctionDecl>(DRE->getDecl()))
+      return cast<FunctionDecl>(FD->getMostRecentDecl());
+  return nullptr;
+}
+
 // Amusing macro metaprogramming hack: check whether a class provides
 // a more specific implementation of getExprLoc().
 //

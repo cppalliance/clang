@@ -7987,7 +7987,9 @@ ExprResult Sema::BuildExpressionFromDeclTemplateArgument(
   ValueDecl *VD = Arg.getAsDecl();
 
   CXXScopeSpec SS;
-  if (ParamType->isMemberPointerType()) {
+  if (ParamType->isMemberPointerType() ||
+      (isa<CXXMethodDecl>(VD) &&
+       cast<CXXMethodDecl>(VD)->isExplicitObjectMemberFunction())) {
     // If this is a pointer to member, we need to use a qualified name to
     // form a suitable pointer-to-member constant.
     assert(VD->getDeclContext()->isRecord() &&

@@ -5022,8 +5022,9 @@ guaranteed.
 ```
 
 Clang provides experimental builtins to support C++ Coroutines as defined by
-<https://wg21.link/P0057>. The following four are intended to be used by the
-standard library to implement the `std::coroutine_handle` type.
+<https://wg21.link/P0057>. The following five are intended to be used by the
+standard library to implement the `std::coroutine_handle` and `std::frame_cb`
+types.
 
 **Syntax**:
 
@@ -5031,7 +5032,8 @@ standard library to implement the `std::coroutine_handle` type.
 void  __builtin_coro_resume(void *addr);
 void  __builtin_coro_destroy(void *addr);
 bool  __builtin_coro_done(void *addr);
-void *__builtin_coro_promise(void *addr, int alignment, bool from_promise)
+void *__builtin_coro_promise(void *addr, int alignment, bool from_promise);
+void *__builtin_coro_fn_ptr(function);
 ```
 
 **Example of use**:
@@ -5060,6 +5062,16 @@ template <typename Promise> struct coroutine_handle : coroutine_handle<> {
   }
 };
 ```
+
+`__builtin_coro_fn_ptr` is a `constexpr` builtin available when C++ coroutines
+are enabled (queryable with `__has_builtin(__builtin_coro_fn_ptr)` and
+`__has_constexpr_builtin(__builtin_coro_fn_ptr)`). Its argument must evaluate to
+a constant pointer to a non-immediate function of type `void (T *)` with C
+calling convention, where `T *` is an object pointer type. It returns an opaque
+`void *` representing that function in the target's coroutine frame resume and
+destroy slot ABI (for example, an unsigned raw code pointer on Pointer
+Authentication targets). Like `__builtin_function_start`, the returned opaque
+address cannot be compared for equality in constant expressions.
 
 Other coroutine builtins are either for internal clang use or for use during
 development of the coroutine feature. See [Coroutines in LLVM](https://llvm.org/docs/Coroutines.html#intrinsics) for

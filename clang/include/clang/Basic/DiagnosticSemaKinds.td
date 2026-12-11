@@ -1026,6 +1026,12 @@ def warn_fortify_scanf_overflow : Warning<
 
 def err_function_start_invalid_type: Error<
   "argument must be a function">;
+def err_coro_fn_ptr_invalid_type : Error<
+  "argument to '__builtin_coro_fn_ptr' must be a function or pointer to "
+  "function of type 'void (T *)' with C calling convention, not %0">;
+def err_coro_fn_ptr_not_constant_function : Error<
+  "argument to '__builtin_coro_fn_ptr' must %select{be a constant pointer to a "
+  "function|not refer to a consteval or immediate function}0">;
 
 def err_ptrauth_disabled :
   Error<"this target does not support pointer authentication">;

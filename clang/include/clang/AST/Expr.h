@@ -3255,6 +3255,10 @@ public:
   /// of the callee. If not, return 0.
   unsigned getBuiltinCallee() const;
 
+  /// If this is a validated call to \c __builtin_coro_fn_ptr, return the most
+  /// recent declaration of its target function; otherwise return \c nullptr.
+  const FunctionDecl *getCoroFnPtrDecl() const;
+
   /// Returns \c true if this is a call to a builtin which does not
   /// evaluate side-effects within its arguments.
   bool isUnevaluatedBuiltinCall(const ASTContext &Ctx) const;

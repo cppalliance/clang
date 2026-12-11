@@ -307,6 +307,152 @@ static bool BuiltinFunctionStart(Sema &S, CallExpr *TheCall) {
                                               TheCall->getBeginLoc());
 }
 
+/// Check that the argument to \c __builtin_coro_fn_ptr is a constant pointer to
+/// a non-immediate function matching the coroutine frame callback ABI.
+static bool BuiltinCoroFnPtr(Sema &S, CallExpr *TheCall) {
+  if (S.checkArgCount(TheCall, 1))
+    return true;
+
+  const llvm::Triple &TT = S.Context.getTargetInfo().getTriple();
+  if (TT.isSPIR() || TT.isSPIRV()) {
+    S.Diag(TheCall->getBeginLoc(), diag::err_builtin_target_unsupported)
+        << TheCall->getSourceRange();
+    return true;
+  }
+
+  Expr *OrigArg = TheCall->getArg(0);
+  if (OrigArg->containsErrors())
+    return true;
+
+  if (OrigArg->isTypeDependent() || OrigArg->isValueDependent() ||
+      OrigArg->isInstantiationDependent() ||
+      OrigArg->containsUnexpandedParameterPack())
+    return false;
+
+  if (OrigArg->hasPlaceholderType()) {
+    ExprResult R = S.CheckPlaceholderExpr(OrigArg);
+    if (R.isInvalid())
+      return true;
+    OrigArg = R.get();
+  }
+
+  ExprResult ArgRes = S.DefaultFunctionArrayLvalueConversion(OrigArg);
+  if (ArgRes.isInvalid())
+    return true;
+
+  Expr *Arg = ArgRes.get();
+  TheCall->setArg(0, Arg);
+
+  auto IsValidCoroCallbackProto = [](const FunctionProtoType *FPT) {
+    if (!FPT || FPT->isVariadic() || !FPT->getReturnType()->isVoidType() ||
+        FPT->getNumParams() != 1)
+      return false;
+    QualType ParamTy = FPT->getParamType(0);
+    if (!ParamTy->isObjectPointerType() ||
+        ParamTy->getPointeeType().getAddressSpace() != LangAS::Default)
+      return false;
+    return FPT->getCallConv() == CC_C && FPT->getRegParmType() == 0 &&
+           !FPT->getCmseNSCallAttr() && !FPT->hasExtParameterInfos() &&
+           FPT->getAArch64SMEAttributes() == FunctionType::SME_NormalFunction;
+  };
+
+  const auto *PT = Arg->getType()->getAs<PointerType>();
+  if (!PT || !IsValidCoroCallbackProto(
+                 PT->getPointeeType()->getAs<FunctionProtoType>())) {
+    S.Diag(Arg->getBeginLoc(), diag::err_coro_fn_ptr_invalid_type)
+        << Arg->getType() << Arg->getSourceRange();
+    return true;
+  }
+
+  const FunctionDecl *FD = nullptr;
+  Expr::EvalResult Eval;
+  if (Arg->EvaluateAsConstantExpr(
+          Eval, S.getASTContext(),
+          Expr::ConstantExprKind::NonClassTemplateArgument)) {
+    APValue &Val = Eval.Val;
+    if (Val.isLValue() && Val.getLValueOffset().isZero())
+      FD = dyn_cast_or_null<FunctionDecl>(
+          Val.getLValueBase().dyn_cast<const ValueDecl *>());
+  }
+
+  if (!FD) {
+    if (const FunctionDecl *DirectFD = TheCall->getCoroFnPtrDecl();
+        DirectFD && DirectFD->isImmediateFunction()) {
+      S.Diag(Arg->getBeginLoc(), diag::err_coro_fn_ptr_not_constant_function)
+          << 1 << Arg->getSourceRange();
+      return true;
+    }
+    S.Diag(Arg->getBeginLoc(), diag::err_coro_fn_ptr_not_constant_function)
+        << 0 << Arg->getSourceRange();
+    return true;
+  }
+
+  if ((isa<CXXMethodDecl>(FD) &&
+       cast<CXXMethodDecl>(FD)->isImplicitObjectMemberFunction()) ||
+      !IsValidCoroCallbackProto(FD->getType()->getAs<FunctionProtoType>())) {
+    S.Diag(Arg->getBeginLoc(), diag::err_coro_fn_ptr_not_constant_function)
+        << 0 << Arg->getSourceRange();
+    return true;
+  }
+
+  const auto *RecentFD = cast<FunctionDecl>(FD->getMostRecentDecl());
+  if (RecentFD->hasAttr<CUDAGlobalAttr>() ||
+      RecentFD->hasAttr<DeviceKernelAttr>() ||
+      RecentFD->hasAttr<AnyX86InterruptAttr>() ||
+      RecentFD->hasAttr<ARMInterruptAttr>() ||
+      RecentFD->hasAttr<AVRInterruptAttr>() ||
+      RecentFD->hasAttr<AVRSignalAttr>() ||
+      RecentFD->hasAttr<M68kInterruptAttr>() ||
+      RecentFD->hasAttr<MSP430InterruptAttr>() ||
+      RecentFD->hasAttr<MipsInterruptAttr>() ||
+      RecentFD->hasAttr<RISCVInterruptAttr>()) {
+    S.Diag(Arg->getBeginLoc(), diag::err_coro_fn_ptr_invalid_type)
+        << RecentFD->getType() << Arg->getSourceRange();
+    return true;
+  }
+
+  if (!S.isUnevaluatedContext() && S.getLangOpts().CPlusPlus20 &&
+      FD->isImmediateEscalating() &&
+      S.CheckIfFunctionSpecializationIsImmediate(const_cast<FunctionDecl *>(FD),
+                                                 TheCall->getBeginLoc()))
+    return true;
+
+  if (FD->isImmediateFunction()) {
+    S.Diag(Arg->getBeginLoc(), diag::err_coro_fn_ptr_not_constant_function)
+        << 1 << Arg->getSourceRange();
+    return true;
+  }
+
+  if (FD->isDeleted() &&
+      S.DiagnoseUseOfDecl(const_cast<FunctionDecl *>(FD), Arg->getBeginLoc()))
+    return true;
+
+  if (!S.checkAddressOfFunctionIsAvailable(FD, /*Complain=*/true,
+                                           TheCall->getBeginLoc()))
+    return true;
+
+  if (!S.isUnevaluatedContext())
+    S.MarkFunctionReferenced(TheCall->getBeginLoc(),
+                             const_cast<FunctionDecl *>(FD));
+
+  if (!TheCall->getCoroFnPtrDecl()) {
+    auto *DRE =
+        DeclRefExpr::Create(S.Context, NestedNameSpecifierLoc(),
+                            SourceLocation(), const_cast<FunctionDecl *>(FD),
+                            /*RefersToEnclosingVariableOrCapture=*/false,
+                            Arg->getExprLoc(), FD->getType(), VK_LValue);
+    ExprResult Decayed =
+        S.ImpCastExprToType(DRE, S.Context.getPointerType(FD->getType()),
+                            CK_FunctionToPointerDecay);
+    if (Decayed.isInvalid())
+      return true;
+    TheCall->setArg(0, Decayed.get());
+  }
+  assert(TheCall->getCoroFnPtrDecl() &&
+         "validated __builtin_coro_fn_ptr must resolve target FunctionDecl");
+  return false;
+}
+
 /// Check the number of arguments and set the result type to
 /// the argument type.
 static bool BuiltinPreserveAI(Sema &S, CallExpr *TheCall) {
@@ -3523,6 +3669,10 @@ Sema::CheckBuiltinFunctionCall(FunctionDecl *FDecl, unsigned BuiltinID,
     break;
   case Builtin::BI__builtin_function_start:
     if (BuiltinFunctionStart(*this, TheCall))
+      return ExprError();
+    break;
+  case Builtin::BI__builtin_coro_fn_ptr:
+    if (BuiltinCoroFnPtr(*this, TheCall))
       return ExprError();
     break;
   case Builtin::BI__builtin_is_aligned:

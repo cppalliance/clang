@@ -5044,6 +5044,12 @@ def CoroSuspend : CoroLangBuiltin {
   let Prototype = "char(_Constant bool)";
 }
 
+def CoroFnPtr : CoroLangBuiltin {
+  let Spellings = ["__builtin_coro_fn_ptr"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking, Constexpr];
+  let Prototype = "void*(void*)";
+}
+
 // Pointer authentication builtins.
 def PtrauthStrip : Builtin {
   let Spellings = ["__builtin_ptrauth_strip"];
