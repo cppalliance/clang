@@ -11,6 +11,13 @@
 #include <memory>
 #include <memory_resource>
 
+#if _LIBCPP_HAS_THREADS && defined(_WIN32)
+#  define NOMINMAX
+#  define WIN32_LEAN_AND_MEAN
+#  include <fibersapi.h>
+#  include <windows.h>
+#endif
+
 _LIBCPP_BEGIN_NAMESPACE_STD
 _LIBCPP_BEGIN_EXPLICIT_ABI_ANNOTATIONS
 
@@ -101,6 +108,86 @@ memory_resource* get_default_resource() noexcept { return __default_memory_resou
 
 memory_resource* set_default_resource(memory_resource* __new_res) noexcept {
   return __default_memory_resource(true, __new_res);
+}
+
+// get_current_frame_allocator() / set_current_frame_allocator() (P4506R0)
+
+namespace {
+
+#if !_LIBCPP_HAS_THREADS
+
+constinit memory_resource* __current_frame_allocator = nullptr;
+
+#elif !defined(_WIN32)
+
+constinit thread_local memory_resource* __current_frame_allocator = nullptr;
+
+#else
+
+using __fls_get_value2_fn                           = PVOID(WINAPI*)(DWORD);
+constinit INIT_ONCE __frame_alloc_fls_once          = INIT_ONCE_STATIC_INIT;
+constinit DWORD __frame_alloc_fls_index             = FLS_OUT_OF_INDEXES;
+constinit __fls_get_value2_fn __frame_alloc_fls_get = nullptr;
+// 0: uninitialized, 1: active FLS index, -1: FLS_OUT_OF_INDEXES
+constinit atomic<int> __frame_alloc_fls_state{0};
+
+BOOL CALLBACK __init_frame_alloc_fls(PINIT_ONCE, PVOID, PVOID*) noexcept {
+  DWORD __idx = ::FlsAlloc(nullptr);
+  if (__idx == FLS_OUT_OF_INDEXES) {
+    __frame_alloc_fls_state.store(-1, memory_order_release);
+    return TRUE;
+  }
+  if (HMODULE __mod = ::GetModuleHandleW(L"kernelbase.dll"))
+    __frame_alloc_fls_get =
+        reinterpret_cast<__fls_get_value2_fn>(reinterpret_cast<void*>(::GetProcAddress(__mod, "FlsGetValue2")));
+  if (__frame_alloc_fls_get == nullptr) {
+    if (HMODULE __mod = ::GetModuleHandleW(L"kernel32.dll"))
+      __frame_alloc_fls_get =
+          reinterpret_cast<__fls_get_value2_fn>(reinterpret_cast<void*>(::GetProcAddress(__mod, "FlsGetValue2")));
+  }
+  __frame_alloc_fls_index = __idx;
+  __frame_alloc_fls_state.store(1, memory_order_release);
+  return TRUE;
+}
+
+#endif
+
+} // namespace
+
+memory_resource* get_current_frame_allocator() noexcept {
+#if _LIBCPP_HAS_THREADS && defined(_WIN32)
+  if (__frame_alloc_fls_state.load(memory_order_acquire) <= 0)
+    return nullptr;
+  if (__frame_alloc_fls_get != nullptr)
+    return static_cast<memory_resource*>(__frame_alloc_fls_get(__frame_alloc_fls_index));
+  DWORD __err = ::GetLastError();
+  void* __val = ::FlsGetValue(__frame_alloc_fls_index);
+  ::SetLastError(__err);
+  return static_cast<memory_resource*>(__val);
+#else
+  return __current_frame_allocator;
+#endif
+}
+
+void set_current_frame_allocator(memory_resource* __mr) noexcept {
+#if _LIBCPP_HAS_THREADS && defined(_WIN32)
+  int __st = __frame_alloc_fls_state.load(memory_order_acquire);
+  if (__st == 0) {
+    if (__mr == nullptr)
+      return;
+    DWORD __err = ::GetLastError();
+    ::InitOnceExecuteOnce(&__frame_alloc_fls_once, &__init_frame_alloc_fls, nullptr, nullptr);
+    ::SetLastError(__err);
+    __st = __frame_alloc_fls_state.load(memory_order_acquire);
+  }
+  if (__st < 0)
+    return;
+  DWORD __err = ::GetLastError();
+  ::FlsSetValue(__frame_alloc_fls_index, __mr);
+  ::SetLastError(__err);
+#else
+  __current_frame_allocator = __mr;
+#endif
 }
 
 // 23.12.5, mem.res.pool

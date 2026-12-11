@@ -39,6 +39,11 @@ namespace std::pmr {
   memory_resource* new_delete_resource() noexcept;
   memory_resource* null_memory_resource() noexcept;
 
+  // Coroutine frame allocator
+  memory_resource* get_current_frame_allocator() noexcept;
+  void set_current_frame_allocator(memory_resource* mr) noexcept;
+  class frame_allocator_guard;
+
   // Pool resource classes
   struct pool_options;
   class synchronized_pool_resource;
@@ -55,6 +60,7 @@ namespace std::pmr {
 #  include <__config>
 
 #  if _LIBCPP_STD_VER >= 17
+#    include <__memory_resource/frame_allocator.h>
 #    include <__memory_resource/memory_resource.h>
 #    include <__memory_resource/monotonic_buffer_resource.h>
 #    include <__memory_resource/polymorphic_allocator.h>

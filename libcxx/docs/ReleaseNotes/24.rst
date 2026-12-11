@@ -42,6 +42,8 @@ Implemented Papers
 Improvements and New Features
 -----------------------------
 
+- Added ``std::pmr::get_current_frame_allocator``, ``std::pmr::set_current_frame_allocator``, and
+  ``std::pmr::frame_allocator_guard`` to ``<memory_resource>`` (P4506R0).
 
 Deprecations and Removals
 -------------------------

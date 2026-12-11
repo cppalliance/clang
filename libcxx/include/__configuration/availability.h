@@ -39,6 +39,9 @@
 // in all versions of the library are available.
 #if !_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS
 
+#  define _LIBCPP_INTRODUCED_IN_LLVM_24 1
+#  define _LIBCPP_INTRODUCED_IN_LLVM_24_ATTRIBUTE /* nothing */
+
 #  define _LIBCPP_INTRODUCED_IN_LLVM_23 1
 #  define _LIBCPP_INTRODUCED_IN_LLVM_23_ATTRIBUTE /* nothing */
 
@@ -72,6 +75,11 @@
 #elif defined(__APPLE__)
 
 // clang-format off
+
+// LLVM 24
+// TODO: Fill this in
+#  define _LIBCPP_INTRODUCED_IN_LLVM_24 0
+#  define _LIBCPP_INTRODUCED_IN_LLVM_24_ATTRIBUTE __attribute__((unavailable))
 
 // LLVM 23
 // TODO: Fill this in
@@ -239,6 +247,11 @@
 
 #endif
 
+// Controls whether std::pmr::get_current_frame_allocator(),
+// std::pmr::set_current_frame_allocator(), and std::pmr::frame_allocator_guard
+// are available in the built library.
+#define _LIBCPP_AVAILABILITY_HAS_FRAME_ALLOCATOR _LIBCPP_INTRODUCED_IN_LLVM_24
+#define _LIBCPP_AVAILABILITY_FRAME_ALLOCATOR _LIBCPP_INTRODUCED_IN_LLVM_24_ATTRIBUTE
 // This controls the availability of new implementation of std::atomic's
 // wait, notify_one and notify_all. The new implementation uses
 // the native atomic wait/notify operations on platforms that support them

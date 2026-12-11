@@ -14,6 +14,12 @@
 
 #include "test_macros.h"
 
+#if _LIBCPP_AVAILABILITY_HAS_FRAME_ALLOCATOR
+std::pmr::frame_allocator_guard make_frame_guard(std::pmr::memory_resource* r) {
+  return std::pmr::frame_allocator_guard(r);
+}
+#endif
+
 void test() {
   {
     std::pmr::memory_resource* r = std::pmr::null_memory_resource();
@@ -68,4 +74,19 @@ void test() {
     // expected-warning@+1 {{ignoring return value of function declared with pure attribute}}
     r.options();
   }
+
+#if _LIBCPP_AVAILABILITY_HAS_FRAME_ALLOCATOR
+  {
+    std::pmr::memory_resource* r = std::pmr::null_memory_resource();
+
+    // expected-warning@+1 {{ignoring return value of function declared with 'nodiscard' attribute}}
+    std::pmr::get_current_frame_allocator();
+    // expected-warning@+1 {{ignoring temporary created by a constructor declared with 'nodiscard' attribute}}
+    std::pmr::frame_allocator_guard{r};
+    // expected-warning@+1 {{ignoring temporary created by a constructor declared with 'nodiscard' attribute}}
+    std::pmr::frame_allocator_guard{};
+    // expected-warning@+1 {{ignoring return value of type 'frame_allocator_guard' declared with 'nodiscard' attribute}}
+    make_frame_guard(r);
+  }
+#endif
 }

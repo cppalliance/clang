@@ -22,6 +22,11 @@ export namespace std::pmr {
   using std::pmr::null_memory_resource;
   using std::pmr::set_default_resource;
 
+  // Coroutine frame allocator (P4506R0)
+  using std::pmr::frame_allocator_guard;
+  using std::pmr::get_current_frame_allocator;
+  using std::pmr::set_current_frame_allocator;
+
   // [mem.res.pool], pool resource classes
   using std::pmr::monotonic_buffer_resource;
   using std::pmr::pool_options;
